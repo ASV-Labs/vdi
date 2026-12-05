@@ -66,9 +66,15 @@ def words_of(text):
     return [norm_word(w) for w in re.split(r"[\s\u2014\u2013/-]+", text) if norm_word(w)]
 
 def result(name, status, measured, detail=None, catches=None):
-    r = {"check": name, "status": status, "measured": measured}
+    r = {"check": name, "status": status, "measured": measured, "blocking": False}
     if detail is not None: r["detail"] = detail
     if catches: r["defect_class"] = catches
+    return r
+
+def not_run(name, why, blocking=False, catches=None):
+    """A check that measured nothing is NOT_RUN, never PASS. blocking=True means it could not run for a reason the
+    user must fix (a skipped stage, a tool that failed), which makes the whole verdict INCOMPLETE."""
+    r = result(name, "NOT_RUN", why, None, catches); r["blocking"] = bool(blocking)
     return r
 
 # ----------------------------------------------------------------- 1 container + loudness
@@ -163,6 +169,7 @@ def check_blank(frames, fps):
 YUNET = os.path.expanduser("~/.cache/vdi-gate/models/yunet.onnx")
 YUNET_URL = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
 _det = {}
+_DETECTOR_ERRORS = []   # first error from loading or running the face detector, if any
 
 def face_detector(w, h):
     import cv2
@@ -179,7 +186,8 @@ def skin_stats(frame):
     H, W = frame.shape[:2]
     try:
         _, faces = face_detector(W, H).detect(frame)
-    except Exception:
+    except Exception as ex:  # a detector that cannot load must not read as "no faces": check_faces reports it
+        if not _DETECTOR_ERRORS: _DETECTOR_ERRORS.append(f"{type(ex).__name__}: {str(ex)[:160]}")
         return None
     if faces is None: return None
     x, y, w, h = max(faces, key=lambda f: f[2] * f[3])[:4]
@@ -209,9 +217,14 @@ def check_faces(frames, fps, boundaries):
         dE = float(np.linalg.norm(lb - la)); out.append((t, dE))
         if dE >= T["max_skin_delta_e"]:
             fails.append(f"{t:.2f} s: skin dE {dE:.1f} (L {la[0]:.0f}->{lb[0]:.0f}, b {la[2]:.0f}->{lb[2]:.0f})")
-    meas = f"{len(out)} face-to-face boundaries measured" + (f", largest dE {max(d for _, d in out):.1f}" if out else "")
-    return result(f"face continuity (skin dE < {T['max_skin_delta_e']} across cuts)", "FAIL" if fails else "PASS",
-                  meas, fails or None, "pickup grade mismatch")
+    name = f"face continuity (skin dE < {T['max_skin_delta_e']} across cuts)"
+    if _DETECTOR_ERRORS:
+        return not_run(name, f"the face detector could not run ({_DETECTOR_ERRORS[0]})", blocking=True, catches="pickup grade mismatch")
+    if not out:
+        return not_run(name, f"0 face-to-face boundaries measured at {len(set(round(b, 2) for b in boundaries))} cut(s) and join(s): "
+                             "no face was found on both sides of any of them", catches="pickup grade mismatch")
+    meas = f"{len(out)} face-to-face boundaries measured, largest dE {max(d for _, d in out):.1f}"
+    return result(name, "FAIL" if fails else "PASS", meas, fails or None, "pickup grade mismatch")
 
 # ----------------------------------------------------------------- 3 ASR (both models)
 def transcribe(audio, model_name, cache):
@@ -341,6 +354,9 @@ def check_word_endings(final, sources, segs, labels, dur):
         if lost_ms >= T["max_lost_tail_ms"]:
             msg = f"{t_cut:.2f} s '{word}': source speech runs {lost_ms} ms past the point the final stops reproducing it ({src.label})"
             (fails if pause else warns).append(msg if pause else msg + "; the source does not pause right after, so this may be a deliberate mid-phrase cut")
+    if not rows:
+        return not_run("word endings against the source envelopes (full band and >= 3.5 kHz)",
+                       "0 segment ends could be compared with the source audio", catches="cut word endings"), rows
     st = "FAIL" if fails else ("WARN" if warns else "PASS")
     return result("word endings against the source envelopes (full band and >= 3.5 kHz)", st,
                   f"{len(rows)} segment ends compared; {len(fails)} lost tails before a pause",
@@ -371,8 +387,10 @@ def check_sentence_gaps(final, medium):
             run = run + 1 if quiet[i] else 0; best = max(best, run)
         if best / 100 < T["min_gap_s"]:
             fails.append(f"{a[1]:.2f} s '{a[2]}' -> '{b[2]}': longest pause {best * 10} ms")
-    return result(f"inter-sentence gaps (>= {T['min_gap_s']} s below speech -{T['silence_below_speech_db']} dB)",
-                  "FAIL" if fails else "PASS", f"{n} sentence boundaries, {len(fails)} rushed", fails or None, "rushed joins")
+    name = f"inter-sentence gaps (>= {T['min_gap_s']} s below speech -{T['silence_below_speech_db']} dB)"
+    if n == 0:
+        return not_run(name, "the transcript has no sentence boundary to measure", catches="rushed joins")
+    return result(name, "FAIL" if fails else "PASS", f"{n} sentence boundaries, {len(fails)} rushed", fails or None, "rushed joins")
 
 def check_join_levels(final, joins):
     T = TH["join_level"]; n = int(0.01 * SR); e = env_db(final); sp = np.percentile(e, 90)
@@ -387,8 +405,12 @@ def check_join_levels(final, joins):
         if L is None or R is None: continue
         step = float(R - L); rows.append((jn["t"], step))
         if abs(step) >= T["max_step_db"]: fails.append(f"{jn['t']:.2f} s ({jn['kind']}): {step:+.1f} dB")
-    meas = f"{len(rows)} joins measured" + (f", largest step {max(abs(s) for _, s in rows):.1f} dB" if rows else "")
-    return result(f"1 s speech-level step across joins (< {T['max_step_db']} dB)", "FAIL" if fails else "PASS", meas, fails or None, "level steps at joins")
+    name = f"1 s speech-level step across joins (< {T['max_step_db']} dB)"
+    if not rows:
+        return not_run(name, f"0 of {len(joins)} join(s) had enough speech on both sides to measure" if joins
+                       else "no audio joins were found against the source audio", catches="level steps at joins")
+    meas = f"{len(rows)} joins measured, largest step {max(abs(s) for _, s in rows):.1f} dB"
+    return result(name, "FAIL" if fails else "PASS", meas, fails or None, "level steps at joins")
 
 def check_dropouts(path):
     x = decode_audio(path, 48000); z = x == 0; runs = []; s = None
@@ -568,6 +590,10 @@ def check_captions(evs, agreed, small, medium, manifest, size):
         bad = [b for _, b in e["boxes"] if b and (b[1] < C["safe_top_frac"] * H or b[3] > (1 - C["safe_bottom_frac"]) * H
                                                     or b[2] > (1 - C["safe_right_frac"]) * W or b[0] < C["edge_margin_px"])]
         if len(bad) >= 2: safe.append(f"{e['t0']:.1f} s '{e['text']}' box {bad[0]} outside the safe area")
+    if nevs == 0:   # a band was declared, so captions are expected: reading none is a failure to measure
+        return [not_run("captions match the final audio, caption timing and caption safe area",
+                        "the manifest declares a caption band but no caption could be read in it", blocking=True,
+                        catches="caption text differs from speech")]
     res = []
     res.append(result("captions match the final audio (OCR of frames vs transcript; both ASR models must agree)",
                       "FAIL" if (mism or unconf) else ("WARN" if check_ear else "PASS"),
@@ -596,8 +622,12 @@ def check_caption_clearance(evs, ocr):
                 hits += 1; example = example or f"'{r['text'][:40]}' {'under' if inside else 'within ' + str(m) + ' px of'} the caption"
         if hits >= 3:
             fails.append(f"{e['t0']:.1f}-{e['t1']:.1f} s caption '{e['text'][:40]}': {example}")
-    return result(f"caption clearance from other on-screen text (>= {TH['captions']['clearance_px']} px)", "FAIL" if fails else "PASS",
-                  f"{len(fails)} caption events crowd other text", fails or None, "captions over screen text")
+    name = f"caption clearance from other on-screen text (>= {TH['captions']['clearance_px']} px)"
+    if not evs:
+        return not_run(name, "the manifest declares a caption band but no caption could be read in it", blocking=True,
+                       catches="captions over screen text")
+    return result(name, "FAIL" if fails else "PASS", f"{len(evs)} caption events checked, {len(fails)} crowd other text",
+                  fails or None, "captions over screen text")
 
 # ----------------------------------------------------------------- 7 evidence beats, labels, runs
 def coverage(expected, text):
@@ -681,8 +711,11 @@ def check_evidence(beats, ocr, size, cap_events=()):
         if status == "FAIL":
             fails.append(f"{b['id']} [{b['t0']}-{b['t1']} s] '{b['text'][:50]}': still+readable {hold:.1f} s (needs {E['min_hold_s']}); "
                          + "; ".join(sorted(reasons))[:300])
-    return result(f"evidence lines (whole line in frame, still, >= {E['min_glyph_px_at_1080']} px, >= {E['min_hold_s']} s)",
-                  "FAIL" if fails else "PASS", f"{len(beats)} beats, {len(fails)} failing", fails or None,
+    name = f"evidence lines (whole line in frame, still, >= {E['min_glyph_px_at_1080']} px, >= {E['min_hold_s']} s)"
+    if not beats:
+        return not_run(name, "the manifest declares no evidence beats, so no claim was checked against the screen",
+                       catches="cropped / moving / unreadable evidence"), out_rows
+    return result(name, "FAIL" if fails else "PASS", f"{len(beats)} beats, {len(fails)} failing", fails or None,
                   "cropped / moving / unreadable evidence"), out_rows
 
 def check_runs(beats, ocr):
@@ -705,6 +738,9 @@ def check_runs(beats, ocr):
             checked += 1
             if a.get("run_id") != b.get("run_id") and not (b.get("source_label") and label_seen(b)) and not (a.get("source_label") and label_seen(a)):
                 fails.append(f"claim '{claim}': beat {a['id']} (run {a.get('run_id')}) next to beat {b['id']} (run {b.get('run_id')}) with no readable source label")
+    if checked == 0:
+        return not_run("run ids and source labels (one claim = one run, or a visible label)",
+                       "no claim has two evidence beats to compare", catches="mixed runs presented as one")
     return result("run ids and source labels (one claim = one run, or a visible label)", "FAIL" if fails else "PASS",
                   f"{checked} checks", fails or None, "mixed runs presented as one")
 
@@ -768,7 +804,8 @@ def check_script(agreed, disagree, manifest):
 def write_md(rep, path):
     L = [f"# VDI gate: {rep['id']} - {rep['verdict']}", "",
          f"File: `{rep['file']}`  ", f"Manifest: `{rep['manifest']}`  ", f"Run: {rep['ran_at']} ({rep['runtime_s']:.0f} s)  ",
-         "Every check below measured the rendered file. PASS here is necessary, never sufficient: an independent review and the owner's own OK are still required.", "",
+         "Every check below measured the rendered file. PASS here is necessary, never sufficient: an independent review and the owner's own OK are still required.  ",
+         "NOT_RUN means the check measured nothing; it is never a pass. INCOMPLETE means a check could not run and the file is not cleared.", "",
          "| Check | Result | Measured |", "|---|---|---|"]
     for c in rep["checks"]:
         L.append(f"| {c['check']} | **{c['status']}** | {c['measured']} |")
@@ -786,6 +823,29 @@ def write_md(rep, path):
         L.append("")
     L += ["## Not checked by this gate", ""] + [f"- {x}" for x in SPEC["cannot_check"]]
     open(path, "w").write("\n".join(L) + "\n")
+
+def validate_manifest(man):
+    """Problems that make the manifest unusable, as a list of strings (empty = valid). Unknown top-level keys are
+    problems too: a misspelt key would otherwise silently switch a check off."""
+    with open(RELEASE_DATA / "manifest.schema.json", encoding="utf-8") as fh: schema = json.load(fh)
+    if not isinstance(man, dict): return ["the manifest must be a JSON object"]
+    probs = [f"unknown key '{k}' (known keys: {', '.join(schema['properties'])})" for k in man
+             if k not in schema["properties"] and not k.startswith("_")]   # keys starting with "_" are comments
+    try:
+        import jsonschema
+        v = jsonschema.Draft202012Validator(schema)
+        probs += [("/".join(str(x) for x in e.absolute_path) or "(top level)") + ": " + e.message[:200]
+                  for e in sorted(v.iter_errors(man), key=lambda e: list(e.absolute_path))]
+    except ImportError:   # minimal check without the library: required keys and their JSON types
+        types = {"string": str, "array": list, "object": dict, "number": (int, float), "integer": int, "boolean": bool}
+        for k in schema.get("required", []):
+            if k not in man: probs.append(f"(top level): '{k}' is a required property")
+        for k, sub in schema["properties"].items():
+            t = sub.get("type")
+            if k in man and isinstance(t, str) and t in types and not isinstance(man[k], types[t]):
+                probs.append(f"{k}: expected {t}")
+    return probs
+
 
 def build_parser():
     ap = argparse.ArgumentParser(prog="vdi release", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -811,7 +871,13 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     a.manifest = a.manifest or a.manifest_pos
     preflight(a); t_start = time.time()
-    man = json.load(open(a.manifest)); vid = man.get("id") or os.path.basename(a.video)
+    with open(a.manifest, encoding="utf-8") as fh: man = json.load(fh)
+    problems = validate_manifest(man)
+    if problems:
+        print("vdi release: the manifest does not match vdi/release_data/manifest.schema.json, so nothing was checked:", file=sys.stderr)
+        for pr in problems[:20]: print(f"  - {pr}", file=sys.stderr)
+        return 2
+    vid = man.get("id") or os.path.basename(a.video)
     cache = a.cache or os.path.join(os.path.expanduser("~/.cache/vdi-gate"), file_hash(a.video)); os.makedirs(cache, exist_ok=True)
     os.makedirs(a.out, exist_ok=True)
     log = lambda m: print(f"[{time.time() - t_start:6.1f}s] {m}", file=sys.stderr, flush=True)
@@ -838,29 +904,45 @@ def main(argv=None):
         wrows = []; checks.append(result("word endings against the source envelopes (full band and >= 3.5 kHz)", "FAIL", "no source audio aligned", ["could not locate the final's speech in any source file"]))
     checks.append(check_ending(final, dur))
     if medium: checks.append(check_sentence_gaps(final, medium))
+    else: checks.append(not_run("inter-sentence gaps", "skipped by --skip-asr", blocking=True, catches="rushed joins"))
     checks.append(check_join_levels(final, joins)); checks.append(check_dropouts(a.video)); log("audio checks")
     if not a.skip_asr: checks.append(check_script(agreed, disagree, man))
-    ev_rows = []
-    if not a.skip_ocr:
-        band = man.get("caption_band_px")
+    else: checks.append(not_run("spoken words vs script (differences must be on the owner-accepted list)",
+                                "skipped by --skip-asr", blocking=True, catches="unaccepted script deviations / misheard words"))
+    ev_rows = []; band = man.get("caption_band_px")
+    cap_names = ("captions match the final audio, caption timing and caption safe area", "caption clearance from other on-screen text")
+    if a.skip_ocr:
+        for nm in cap_names + ("evidence lines", "run ids and source labels", "PII and plan-wall sweep (OCR of every sampled frame)"):
+            checks.append(not_run(nm, "skipped by --skip-ocr", blocking=True))
+    else:
         ocr = run_ocr(a.video, fps, dur, band, cache, TH["ocr"]["sample_fps"]); log(f"OCR {len(ocr)} frames")
         evs = caption_events(ocr, band, small + medium) if band else []
-        if band and not a.skip_asr: checks += check_captions(evs, agreed, small, medium, man, size)
-        if band: checks.append(check_caption_clearance(evs, ocr))
+        if not band:   # no band declared: the manifest says this video has no burned-in captions to check
+            for nm in cap_names: checks.append(not_run(nm, "the manifest declares no caption_band_px, so captions were not checked"))
+        else:
+            if a.skip_asr: checks.append(not_run(cap_names[0], "skipped by --skip-asr", blocking=True))
+            else: checks += check_captions(evs, agreed, small, medium, man, size)
+            checks.append(check_caption_clearance(evs, ocr))
         beats = man.get("evidence_beats", [])
         ec, ev_rows = check_evidence(beats, ocr, size, evs); checks.append(ec)
         checks.append(check_runs(beats, ocr)); checks.append(check_pii(ocr)); log("OCR checks")
-    verdict = "FAIL" if any(c["status"] == "FAIL" for c in checks) else "PASS"
+    # FAIL beats everything. A check that could not run (blocking NOT_RUN) is never a pass: the run is INCOMPLETE.
+    blocked = [c["check"] for c in checks if c["status"] == "NOT_RUN" and c.get("blocking")]
+    verdict = "FAIL" if any(c["status"] == "FAIL" for c in checks) else ("INCOMPLETE" if blocked else "PASS")
     rep = dict(id=vid, file=a.video, manifest=a.manifest, gate_version=SPEC["version"], verdict=verdict,
                ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), runtime_s=time.time() - t_start,
-               counts=dict(fail=sum(c["status"] == "FAIL" for c in checks), warn=sum(c["status"] == "WARN" for c in checks), passed=sum(c["status"] == "PASS" for c in checks)),
+               counts=dict(fail=sum(c["status"] == "FAIL" for c in checks), warn=sum(c["status"] == "WARN" for c in checks), passed=sum(c["status"] == "PASS" for c in checks),
+                           not_run=sum(c["status"] == "NOT_RUN" for c in checks)), blocked=blocked,
                checks=checks, evidence=ev_rows, word_endings=wrows,
                segments=[dict(src=sources[s["src"]].label, t0=round(s["t0"], 2), t1=round(s["t1"], 2), offset=round(s["off"], 3)) for s in segs],
                joins=[dict(t=j["t"], kind=j["kind"]) for j in joins], cannot_check=SPEC["cannot_check"])
     base = os.path.join(a.out, f"{vid}.gate")
     json.dump(rep, open(base + ".json", "w"), indent=1, default=float); write_md(rep, base + ".md")
-    print(f"{vid}: {verdict}  ({rep['counts']['fail']} FAIL, {rep['counts']['warn']} WARN, {rep['counts']['passed']} PASS)  -> {base}.md")
-    return 1 if verdict == "FAIL" else 0
+    print(f"{vid}: {verdict}  ({rep['counts']['fail']} FAIL, {rep['counts']['warn']} WARN, {rep['counts']['passed']} PASS, "
+          f"{rep['counts']['not_run']} NOT_RUN)  -> {base}.md")
+    if verdict == "INCOMPLETE":
+        print(f"INCOMPLETE is not a pass: {len(blocked)} check(s) could not run ({'; '.join(blocked)[:300]}).", file=sys.stderr)
+    return {"FAIL": 1, "INCOMPLETE": 2}.get(verdict, 0)
 
 if __name__ == "__main__":
     try: sys.exit(main())

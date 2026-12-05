@@ -162,9 +162,12 @@ def _frame_rgb(path: str, t: float) -> np.ndarray | None:
     return arr[: h * 540 * 3].reshape(h, 540, 3)
 
 
-def _res(cid, status, measured=None, threshold=None, findings=None, note=None):
+def _res(cid, status, measured=None, threshold=None, findings=None, note=None, blocking=False):
+    """One check result. `blocking` only matters for NOT_RUN: True means the check could not run for a reason
+    the user has to fix (a missing tool, an input it cannot read), so the run as a whole is INCOMPLETE, not a pass.
+    A NOT_RUN that is not blocking had nothing to measure or was not asked for."""
     return {"id": cid, "status": status, "measured": measured, "threshold": threshold,
-            "findings": findings or [], "note": note}
+            "findings": findings or [], "note": note, "blocking": bool(blocking) and status == "NOT_RUN"}
 
 
 # ── audio analysis ───────────────────────────────────────────────────────────
@@ -378,6 +381,9 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             raise RuntimeError(f"{tool} not found on PATH")
+    unknown = sorted(set(only or []) - set(CHECK_IDS))
+    if unknown:
+        raise ValueError(f"unknown check id(s): {', '.join(unknown)}. Valid ids: {', '.join(CHECK_IDS)}")
     want = set(only or CHECK_IDS)
     spec = knowledge.platform_spec(platform)
     results: list[dict] = []
@@ -409,12 +415,22 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
                 f.append({"t": None, "detail": f"audio codec {a.get('codec_name')}, expected aac"})
             if int(a.get("sample_rate", 0)) != 48000:
                 f.append({"t": None, "detail": f"audio {a.get('sample_rate')} Hz, expected 48000"})
-        if path.lower().endswith((".mp4", ".m4v", ".mov")) and _moov_first(path) is False:
-            f.append({"t": None, "detail": "moov atom after mdat (not faststart) — re-mux with -movflags +faststart"})
+            if a.get("codec_name") == "aac" and a.get("profile") not in (None, "LC"):
+                f.append({"t": None, "detail": f"AAC profile {a.get('profile')}, expected LC"})
+        container = info["format"].get("format_name", "")
+        if "mp4" not in container.split(","):
+            f.append({"t": None, "detail": f"container {container or 'unknown'}, expected MP4"})
+        else:
+            moov = _moov_first(path)
+            if moov is False:
+                f.append({"t": None, "detail": "moov atom after mdat (not faststart) — re-mux with -movflags +faststart"})
+            elif moov is None:
+                f.append({"t": None, "detail": "could not read the MP4 box layout, so faststart is unconfirmed"})
         measured = {"width": v and v["width"], "height": v and v["height"], "vcodec": v and v.get("codec_name"),
                     "pix_fmt": v and v.get("pix_fmt"), "fps": round(fps, 3), "acodec": a and a.get("codec_name"),
-                    "sample_rate": a and a.get("sample_rate"), "channels": a and a.get("channels")}
-        results.append(_res("G-FORMAT", "FAIL" if f else "PASS", measured, f"{exp_w}×{exp_h} h264 yuv420p aac 48k faststart", f))
+                    "sample_rate": a and a.get("sample_rate"), "channels": a and a.get("channels"),
+                    "aac_profile": a and a.get("profile"), "container": container}
+        results.append(_res("G-FORMAT", "FAIL" if f else "PASS", measured, f"{exp_w}×{exp_h} h264 yuv420p aac-lc 48k mp4 faststart", f))
 
     # G-DURATION
     if "G-DURATION" in want:
@@ -493,10 +509,13 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
                     row["floor_step_db"] = round(fstep, 2)
                     if abs(fstep) >= JOIN_FLOOR_DB:
                         f.append({"t": t, "detail": f"room-tone floor step {fstep:+.1f} dB across join"})
-                measured.append(row)
+                if len(row) > 1:  # a cut where neither speech nor room tone could be measured proves nothing
+                    measured.append(row)
             status = "FAIL" if f else ("PASS" if measured else "NOT_RUN")
+            note = None if measured else ("no cuts or joins found" if not pts else
+                                          f"{len(pts)} cut(s) found, none with enough speech or room tone on both sides to measure")
             results.append(_res("G-JOIN-LEVEL", status, measured, f"< {JOIN_SPEECH_DB} dB speech, < {JOIN_FLOOR_DB} dB floor", f,
-                                note=None if measured else "no joins with speech on both sides"))
+                                note=note))
 
     # video structure
     if "G-BLACK" in want and gray is not None:
@@ -523,7 +542,7 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     if ocr_ids and v:
         if not shutil.which("tesseract"):
             for cid in sorted(ocr_ids):
-                results.append(_res(cid, "NOT_RUN", note="tesseract not installed"))
+                results.append(_res(cid, "NOT_RUN", note="tesseract not installed", blocking=True))
         else:
             with tempfile.TemporaryDirectory() as tmp:
                 frames = _ocr_frames(path, ocr_fps, tmp)
@@ -533,21 +552,34 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     if "G-SCRIPT-DIFF" in want:
         results.append(_script_diff(transcript, script, accepted))
 
+    # every requested check must leave a result: one that produced nothing (no video stream, say) is NOT_RUN
+    done = {r["id"] for r in results}
+    for cid in sorted(want - done):
+        results.append(_res(cid, "NOT_RUN", note="no video stream" if not v else "the check produced no result", blocking=True))
+
     order = {c: i for i, c in enumerate(CHECK_IDS)}
     results.sort(key=lambda r: order.get(r["id"], 99))
     failed = [r["id"] for r in results if r["status"] == "FAIL"]
     not_run = [r["id"] for r in results if r["status"] == "NOT_RUN"]
+    blocked = [r["id"] for r in results if r["status"] == "NOT_RUN" and r["blocking"]]
     warned = [r["id"] for r in results if r["status"] == "WARN"]
     manual = [{"id": k, "rule": v} for k, v in OPEN_ITEMS]
-    verdict = "FAIL" if failed else "PASS-AUTOMATED"
+    # FAIL beats everything. A check that could not run is never a pass: the run is INCOMPLETE.
+    verdict = "FAIL" if failed else ("INCOMPLETE" if blocked else "PASS-AUTOMATED")
+    if failed:
+        meaning = "do not post."
+    elif blocked:
+        meaning = (f"not a pass. {len(blocked)} check(s) could not run: {', '.join(blocked)}. Fix the cause in each note "
+                   "and run again.")
+    else:
+        meaning = ("Quick-gate checks passed. NOT cleared to post: the release gate, independent review and owner "
+                   "sign-off below are still required."
+                   + (f" WARN checks to verify by eye: {', '.join(warned)}." if warned else "")
+                   + (f" Not run (nothing to measure or not requested): {', '.join(not_run)}." if not_run else ""))
     return {"file": str(Path(path).resolve()), "platform": platform, "ads": ads, "duration_s": round(duration, 3),
-            "fps": round(fps, 3), "verdict": verdict, "failed": failed, "not_run": not_run,
+            "fps": round(fps, 3), "verdict": verdict, "failed": failed, "not_run": not_run, "blocked": blocked,
             "warn_check_by_eye": warned, "checks": results,
-            "manual_still_required": manual,
-            "meaning": ("do not post." if failed else
-                        "Quick-gate checks passed. NOT cleared to post: the release gate, independent review and owner "
-                        "sign-off below are still required."
-                        + (f" WARN checks to verify by eye: {', '.join(warned)}." if warned else ""))}
+            "manual_still_required": manual, "meaning": meaning}
 
 
 def _face_match(path: str, cuts: list[int], fps: float, nframes: int) -> dict:
@@ -555,7 +587,7 @@ def _face_match(path: str, cuts: list[int], fps: float, nframes: int) -> dict:
         from skimage import color, data
         from skimage.feature import Cascade
     except ImportError:
-        return _res("G-FACE-MATCH", "NOT_RUN", note="scikit-image not installed")
+        return _res("G-FACE-MATCH", "NOT_RUN", note="scikit-image not installed", blocking=True)
     det = Cascade(data.lbp_frontal_face_cascade_filename())
 
     def face_lab(t):
@@ -691,8 +723,17 @@ def _script_diff(transcript: str | None, script: str | None, accepted: str | Non
                 said_p, _, script_p = line.partition("=>")
                 pairs.append((" ".join(_words(said_p)), " ".join(_words(script_p))))
 
-    def within(part: str, whole: str) -> bool:
-        return f" {part} " in f" {whole} " if part else True
+    def covers(tokens: list[str], phrase: list[str], lo: int, hi: int) -> bool:
+        """True when `phrase` occurs in `tokens` over the span [lo, hi) (or touching the point lo when the span
+        is empty). An empty phrase only matches an empty span. This ties an accepted deviation to its place in
+        the script, so accepting one change cannot excuse the same words changing somewhere else."""
+        n = len(phrase)
+        if n == 0:
+            return lo == hi
+        for i in range(max(0, lo - n), min(len(tokens) - n, hi) + 1):
+            if tokens[i:i + n] == phrase and i <= lo and i + n >= hi:
+                return True
+        return False
 
     f, acc = [], []
     sm = difflib.SequenceMatcher(a=scripted, b=said, autojunk=False)
@@ -701,7 +742,7 @@ def _script_diff(transcript: str | None, script: str | None, accepted: str | Non
             continue
         s_txt, w_txt = " ".join(scripted[a0:a1]), " ".join(said[b0:b1])
         item = {"t": None, "detail": f"{op}: scripted '{s_txt}' → said '{w_txt}'"}
-        ok = any(within(w_txt, sp) and within(s_txt, cp) and (w_txt or s_txt) for sp, cp in pairs)
+        ok = any(covers(said, sp.split(), b0, b1) and covers(scripted, cp.split(), a0, a1) for sp, cp in pairs)
         (acc if ok else f).append(item)
     return _res("G-SCRIPT-DIFF", "FAIL" if f else "PASS", {"deviations": len(f) + len(acc), "accepted": len(acc)},
                 "0 unaccepted deviations", f[:40], note=f"{len(acc)} owner-accepted deviation(s)" if acc else None)
