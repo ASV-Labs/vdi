@@ -25,7 +25,7 @@ import sys
 
 import yaml
 
-from .paths import REPO, RELEASE_DATA, corpus_dir
+from .paths import REPO, RELEASE_DATA, IN_CLONE, corpus_dir
 
 REQUIRED = ["README.md", "RULES.md", "KNOWLEDGE.md", "CHECKLISTS.md", "EXAMPLES.md", "manifest.yaml",
             "sources/sources.json", "sources/sources.md"]
@@ -195,10 +195,12 @@ def main(argv=None) -> int:
     print(f"rules: {len(rules)} · {len(rules) - unver} ({(len(rules) - unver) / n:.0%}) grounded in an AX measurement or a cited "
           f"source · {unver} marked [UNVERIFIED]")
     print(f"labels: {counts['AX']} [AX] · {counts['SRC']} [SRC] · {counts['UNVERIFIED']} [UNVERIFIED]")
-    for d in REPO_DOCS:
+    if not IN_CLONE:
+        print("repository documents: NOT_RUN (installed package, not a clone; only the shipped corpus was validated)")
+    for d in REPO_DOCS if IN_CLONE else []:
         if not os.path.isfile(REPO / d):
             problems.append(f"missing {d}")
-    for d in FM_DOCS:
+    for d in FM_DOCS if IN_CLONE else []:
         p = REPO / d
         if not p.is_file():
             problems.append(f"missing {d}")
@@ -208,7 +210,7 @@ def main(argv=None) -> int:
             problems.append(f"{d}: no front matter id")
         elif "lessons/" not in d and fmd.get("status") not in STATUSES:
             problems.append(f"{d}: status '{fmd.get('status')}' not in {sorted(STATUSES)}")
-    for f in glob.glob(str(REPO / "**" / "*.md"), recursive=True):
+    for f in glob.glob(str(REPO / "**" / "*.md"), recursive=True) if IN_CLONE else []:
         fmd, _ = front_matter(f)
         if fmd and str(fmd.get("status", "")).strip().lower() in ("reviewed", "approved", "final"):
             problems.append(f"{os.path.relpath(f, REPO)}: forbidden status '{fmd.get('status')}'")

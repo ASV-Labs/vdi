@@ -10,7 +10,7 @@ from __future__ import annotations
 import glob, json, os, re
 from functools import lru_cache
 
-from .paths import REPO, RELEASE_DATA, EXAMPLES, corpus_dir
+from .paths import REPO, RELEASE_DATA, EXAMPLES, DOCS, corpus_dir
 STAGES = ["script", "shoot", "pickups", "screen", "edit", "captions", "audio", "review", "publish"]
 PLATFORMS = ["tiktok", "reels", "shorts", "x"]
 RULE_RE = re.compile(r"^- \*\*(VDI-(\d\d)-R\d\d)\*\* · (\w+) · stage: ([\w, ]+) — (.*)$")
@@ -60,9 +60,9 @@ class Corpus:
                 for s in json.load(open(sj))["sources"]: self.sources[s["id"]] = s
         extra = {"corpus/lessons/VDI-LESSONS-001_AX_series.md": os.path.join(root, "lessons", "VDI-LESSONS-001_AX_series.md"),
                  "corpus/lessons/VDI-LESSONS-002_AX_inbox_2026-11-23.md": os.path.join(root, "lessons", "VDI-LESSONS-002_AX_inbox_2026-11-23.md"),
-                 "AGENTS.md": str(REPO / "AGENTS.md"), "docs/release-gate.md": str(REPO / "docs" / "release-gate.md"),
-                 "docs/release-gate-proof-v4.md": str(REPO / "docs" / "release-gate-proof-v4.md"),
-                 "docs/quick-check.md": str(REPO / "docs" / "quick-check.md")}
+                 "AGENTS.md": str(REPO / "AGENTS.md"), "docs/release-gate.md": str(DOCS / "release-gate.md"),
+                 "docs/release-gate-proof-v4.md": str(DOCS / "release-gate-proof-v4.md"),
+                 "docs/quick-check.md": str(DOCS / "quick-check.md")}
         for rel, p in extra.items():
             if os.path.exists(p):
                 body = _strip_fm(_read(p)); self.files[rel] = body
