@@ -240,7 +240,7 @@ is uploaded. The release gate downloads its speech models (about 2 GB) and a sma
 
 <br><code>vdi check</code> needs no manifest and works on any rendered file. The thresholds are tuned for
 vertical short-form at 1080 px wide and 30 fps, and you pick the platform with <code>--platform</code>. Known gaps
-today: a 60 fps file can fail the shortest-shot check wrongly, and text-size limits are not scaled for other widths.
+today: the frame-rate and frame-size fixes are proven on re-encoded fixtures, not yet on footage shot at 60 fps or at other sizes.
 <code>vdi release</code> accepts only 1080×1920, 30 fps, 15–60 s.
 <code>youtube-long</code> covers 16:9, but most rules were measured on vertical shorts, so expect fewer of them to apply.
 </details>

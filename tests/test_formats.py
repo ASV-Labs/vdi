@@ -104,3 +104,58 @@ def test_edge_margin_scales_with_the_frame(w, h, x, status):
 def test_scaled_limits_say_they_are_unproven():
     assert _status(_frames(1080, 1920, 28), "G-TEXT-SIZE")["note"] is None
     assert "not yet proven" in _status(_frames(720, 1280, 19), "G-TEXT-SIZE")["note"]
+
+
+# ── release gate: one dropout definition, first and last shot ────────────────
+import json  # noqa: E402
+import shutil  # noqa: E402
+import wave  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from vdi import release  # noqa: E402
+
+
+def test_both_gates_use_one_dropout_definition():
+    spec = json.loads((Path(release.__file__).parent / "release_data" / "gate-spec.json").read_text(encoding="utf-8"))
+    d = spec["thresholds"]["dropouts"]
+    assert (d["max_zero_run_ms"], d["below_dbfs"]) == (check.ZERO_RUN_MS, check.ZERO_DBFS)
+
+
+def _wav(path, x, sr=48000):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+        w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_release_dropout_check_finds_a_gap_that_is_not_exactly_zero(tmp_path):
+    x = np.random.default_rng(3).standard_normal(48000 * 3) * 0.01      # room tone near -40 dBFS
+    _wav(tmp_path / "clean.wav", x)
+    gap = x.copy()
+    gap[72000:72480] *= 1e-3                                             # 10 ms at about -100 dBFS: not exact zero
+    _wav(tmp_path / "gap.wav", gap)
+    assert release.check_dropouts(str(tmp_path / "clean.wav"))["status"] == "PASS"
+    r = release.check_dropouts(str(tmp_path / "gap.wav"))
+    assert r["status"] == "FAIL" and "1.50 s" in r["detail"][0], r
+
+
+def _rgb(level, n, h=320, w=180):
+    return np.full((n, h, w, 3), level, dtype=np.uint8)
+
+
+def _shots(frames):
+    return release.check_shots(np.concatenate(frames), 30.0)[0]
+
+
+def test_release_shot_check_counts_the_first_and_last_shot():
+    assert _shots([_rgb(40, 60), _rgb(200, 60)])["status"] == "PASS"
+    assert _shots([_rgb(40, 5), _rgb(200, 60)])["status"] == "FAIL"                 # 5-frame flash at t = 0
+    assert _shots([_rgb(40, 60), _rgb(200, 5)])["status"] == "FAIL"                 # 5-frame shot at the end
+    assert _shots([_rgb(40, 60), _rgb(200, 5), _rgb(90, 60)])["status"] == "FAIL"   # in the middle, as before
+
+
+def test_release_shot_check_does_not_fail_a_fade():
+    fade_in = [_rgb(int(v), 1) for v in np.linspace(0, 200, 10)]
+    fade_out = [_rgb(int(v), 1) for v in np.linspace(200, 0, 10)]
+    assert _shots(fade_in + [_rgb(200, 60)])["status"] == "PASS"
+    assert _shots([_rgb(200, 60)] + fade_out + [_rgb(0, 4)])["status"] == "PASS"   # 4 black frames after the fade

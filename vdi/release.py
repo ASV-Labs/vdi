@@ -127,9 +127,13 @@ def check_shots(frames, fps):
         bounds = [(0, ev[0][0])] if ev else [(0, N)]
         for e1, e2 in zip(ev, ev[1:]): bounds.append((e1[-1], e2[0]))
         if ev: bounds.append((ev[-1][-1], N))
-        for s, e in bounds[1:-1] if len(bounds) > 2 else []:
-            if e - s < T["min_shot_frames"]:
-                fails.append(dict(region=name, t=round(s / fps, 2), frames=int(e - s)))
+        # The first and last shot count too, when a hard cut (not a fade: a change over 1-2 frames) bounds them.
+        last = len(bounds) - 1
+        for bi, (s, e) in enumerate(bounds):
+            if not ev or e - s >= T["min_shot_frames"] or e - s < 1: continue
+            if bi == 0 and len(ev[0]) > 2: continue          # fade in
+            if bi == last and len(ev[-1]) > 2: continue       # fade out
+            fails.append(dict(region=name, t=round(s / fps, 2), frames=int(e - s)))
     # de-duplicate the same flash seen in several regions
     seen, uniq = set(), []
     for f in sorted(fails, key=lambda x: x["t"]):
@@ -434,12 +438,10 @@ def check_join_levels(final, joins):
     return result(name, "FAIL" if fails else "PASS", meas, fails or None, "level steps at joins")
 
 def check_dropouts(path):
-    x = decode_audio(path, 48000); z = x == 0; runs = []; s = None
-    for i in np.flatnonzero(np.diff(np.concatenate([[0], z.astype(np.int8), [0]]))):
-        if s is None: s = i
-        else:
-            if (i - s) / 48 > TH["dropouts"]["max_zero_run_ms"]: runs.append((s / 48000, (i - s) / 48))
-            s = None
+    # One definition for both gates (vdi.check._dropouts): every sample below -80 dBFS for 4 ms. Exact zeros do not
+    # survive every AAC encoder, so "x == 0" missed the same dropout depending on the ffmpeg version.
+    from .check import _dropouts
+    x = decode_audio(path, 48000); runs, _ = _dropouts(x, 48000)
     runs = [(a_, b_) for a_, b_ in runs if a_ > 0.05 and a_ < len(x) / 48000 - 0.05]
     merged = []
     for a_, b_ in runs:
@@ -448,7 +450,8 @@ def check_dropouts(path):
     runs = merged
     det = [f"{a_:.2f} s: {c_:.0f} ms of digital zero" for a_, _, c_ in runs[:12]]
     return result("room tone through joins (no digital-zero dropouts)", "FAIL" if runs else "PASS",
-                  f"{len(runs)} zero runs > {TH['dropouts']['max_zero_run_ms']} ms", det or None, "dropouts at joins")
+                  f"{len(runs)} runs >= {TH['dropouts']['max_zero_run_ms']:g} ms below {TH['dropouts']['below_dbfs']:g} dBFS",
+                  det or None, "dropouts at joins")
 
 # ----------------------------------------------------------------- 5 OCR
 def _ocr_frame(args):

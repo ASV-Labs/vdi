@@ -54,7 +54,7 @@ from the script and the claim ledger. Examples: `examples/v4/manifests/AX-0N-v4.
 | ending hold | last 10 ms frame within 28 dB of speech level (full band or >= 3.5 kHz) to the file end | 0.6-1.0 s, last 100 ms decayed |
 | inter-sentence gaps | at each sentence end in the medium.en transcript, longest run of frames 25 dB below speech | >= 0.12 s |
 | join level steps | joins found by the alignment; power of speech frames in 1 s either side | < 2 dB |
-| dropouts | runs of exact-zero samples at 48 kHz | none > 1 ms |
+| dropouts | runs where every sample is below −80 dBFS at 48 kHz (the quick check's definition) | none ≥ 4 ms |
 | script | small.en and medium.en both transcribe the final; words both agree on are diffed against the script (with owner-accepted deviations applied) | every difference accepted; disagreements reported |
 | captions | tesseract on the caption band (bright-pixel mask) at 10 fps; a band row is a caption only if half its words were spoken nearby; words kept if read in >= 40% of an event's frames; each word must be heard by both models | no caption word unheard or heard by one model only |
 | caption timing | first OCR frame of a caption vs its agreed word | WARN only (> 0.35 s late) |

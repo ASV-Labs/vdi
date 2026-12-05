@@ -41,14 +41,14 @@ MCP (`vdi mcp`): `vdi_quick_gate`; `vdi_log_lesson` when `VDI_ENABLE_WRITE_TOOLS
 | G-DURATION | container duration | over the platform ceiling | good with 5 s ceiling |
 | G-LOUDNESS | ebur128 integrated | outside −14 ±0.5 LUFS | bad_loud |
 | G-TRUEPEAK | ebur128 true peak | above −1.5 dBTP | bad_loud |
-| G-BLACK | near-black uniform full or half frames | > 1 frame (except the final second) | bad_black |
-| G-SHOT-MIN | frame-difference cuts; ≥ 3-frame motion runs = one transition | any shot < 12 frames | bad_flash (good contains an 8-frame animated slide and must pass) |
+| G-BLACK | near-black uniform full or half frames | longer than one 30 fps frame: > 1 frame at 24–30 fps, > 2 at 50–60 fps (except the final second) | bad_black, and at 60 fps |
+| G-SHOT-MIN | frame-difference cuts; ≥ 3-frame motion runs = one transition | any shot < 0.4 s (12 frames at 30 fps). Above 30 fps every 2nd (or Nth) frame is compared, at each offset | bad_flash, and at 60 fps (good contains an 8-frame animated slide and must pass, also at 60 fps) |
 | G-TAIL | last speech (full band or ≥ 3.5 kHz) → end | outside 0.58–0.85 s | bad_tail |
 | G-DIGITAL-ZERO | runs where every sample is below −80 dBFS (digital silence as it survives an AAC encode) | any ≥ 4 ms inside the programme | bad_zero |
 | G-JOIN-LEVEL | speech level and room-tone floor ±1 s at each cut / `--joins` | speech step ≥ 2 dB or floor step ≥ 4 dB | bad_join |
-| G-TEXT-EDGE | OCR word boxes (2 fps, normal + inverted) | text within 16 px of left/right edge for ≥ 2 samples | bad_edge |
+| G-TEXT-EDGE | OCR word boxes (2 fps, normal + inverted) | text within 16 px of left/right edge for ≥ 2 samples. 16 px is for a 1080-wide frame and scales with the frame's short side | bad_edge, and at 720×1280 |
 | G-TEXT-SAFE | OCR word boxes vs keep-clear zone | text-like words in the zone for ≥ 2 samples | bad_safe |
-| G-TEXT-SIZE | tallest word per OCR line | < 28 px text held ≥ 1.5 s | bad_small |
+| G-TEXT-SIZE | tallest word per OCR line | < 28 px text held ≥ 1.5 s. 28 px is for a 1080-wide frame and scales with the frame's short side | bad_small, and at 720×1280 |
 | G-PII | OCR text | emails (incl. masked), key shapes, codes, PLAN_REQUIRED / RATE_LIMITED | bad_pii |
 | G-FACE-MATCH | median CIELAB of detected face, ±3 frames per side of each cut | ΔE76 ≥ 3.5 (ΔE > 20 → WARN; < 50% of cuts measured → WARN, never PASS) | bad_face |
 | G-SCRIPT-DIFF | word diff of supplied transcript vs script | any deviation not owner-accepted; NOT_RUN without a transcript | bad_script |
