@@ -50,7 +50,7 @@ class GetInput(BaseModel):
 class BriefInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     video_type: str = Field(..., min_length=2, description="e.g. 'product-demo', 'explainer', 'announcement', 'opinion'")
-    platform: str = Field("all", description="tiktok, reels, shorts, x (comma separated) or 'all'")
+    platform: str = Field("all", description="tiktok, reels (instagram-reels), shorts (youtube-shorts), x; comma separated, or 'all'. The long names `vdi check` uses work too.")
     duration_s: float = Field(..., gt=0, le=600, description="Planned length in seconds")
     has_talking_head: bool = Field(..., description="Is a person on camera?")
     has_screen_demo: bool = Field(..., description="Are real product screens / terminal runs shown?")

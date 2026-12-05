@@ -167,15 +167,30 @@ def check_blank(frames, fps):
                   "black panel before a screen")
 
 YUNET = os.path.expanduser("~/.cache/vdi-gate/models/yunet.onnx")
-YUNET_URL = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+# Pinned to one commit of opencv_zoo and checked against its SHA-256, so the file that OpenCV loads is the one
+# this gate was tested with, whatever happens to the branch later.
+YUNET_COMMIT = "f12e12798e8314f7c074a6656816c048dcc95b7a"
+YUNET_URL = f"https://media.githubusercontent.com/media/opencv/opencv_zoo/{YUNET_COMMIT}/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
 _det = {}
 _DETECTOR_ERRORS = []   # first error from loading or running the face detector, if any
 
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
+    return h.hexdigest()
+
 def face_detector(w, h):
     import cv2
-    if not os.path.exists(YUNET):
-        os.makedirs(os.path.dirname(YUNET), exist_ok=True)
-        subprocess.run(["curl", "-sSL", "-o", YUNET, YUNET_URL])
+    if _DETECTOR_ERRORS: raise RuntimeError(_DETECTOR_ERRORS[0])   # do not retry a failed download on every frame
+    if not (os.path.exists(YUNET) and _sha256(YUNET) == YUNET_SHA256):
+        import urllib.request
+        os.makedirs(os.path.dirname(YUNET), exist_ok=True); part = YUNET + ".part"
+        with urllib.request.urlopen(YUNET_URL, timeout=60) as r, open(part, "wb") as f: f.write(r.read())
+        if _sha256(part) != YUNET_SHA256:
+            os.remove(part); raise RuntimeError("the face-detection model download did not match its SHA-256")
+        os.replace(part, YUNET)
     if (w, h) not in _det:
         _det[(w, h)] = cv2.FaceDetectorYN.create(YUNET, "", (w, h), 0.85)
     return _det[(w, h)]
@@ -744,7 +759,9 @@ def check_runs(beats, ocr):
     return result("run ids and source labels (one claim = one run, or a visible label)", "FAIL" if fails else "PASS",
                   f"{checked} checks", fails or None, "mixed runs presented as one")
 
-PII = [("email", re.compile(r"[A-Za-z0-9._%+\-\u2022*\u00b7]+\s?@\s?[A-Za-z0-9-]+\.(com|net|org|io|dev|co|ai|app)\b", re.I)),
+# Any domain ending counts as an email, except endings that are file types ("logo@2x.png" is not an address).
+_NOT_TLD = r"(?!(?:png|jpe?g|gif|svg|webp|css|js|tsx?|jsx|py|json|md|mp4|mov|wav)\b)"
+PII = [("email", re.compile(r"[A-Za-z0-9._%+\-\u2022*\u00b7]+\s?@\s?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\." + _NOT_TLD + r"[A-Za-z]{2,24}\b", re.I)),
        ("token", re.compile(r"\b(sk-[A-Za-z0-9]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_\w{10,}|xox[abpr]-[\w-]{10,}|AKIA[0-9A-Z]{12,}|eyJ[\w-]{10,}\.[\w-]{10,})")),
        ("secret assignment", re.compile(r"(api[_-]?key|secret|access[_-]?token|bearer)\s*[:=]\s*\S{8,}", re.I)),
        ("PLAN_REQUIRED", re.compile(r"plan[_ ]?required", re.I)),
@@ -877,7 +894,8 @@ def main(argv=None):
         print("vdi release: the manifest does not match vdi/release_data/manifest.schema.json, so nothing was checked:", file=sys.stderr)
         for pr in problems[:20]: print(f"  - {pr}", file=sys.stderr)
         return 2
-    vid = man.get("id") or os.path.basename(a.video)
+    # the id names the report files, so it must not carry a path ("../x" would write outside --out)
+    vid = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(str(man.get("id") or ""))).strip(".") or os.path.basename(a.video)
     cache = a.cache or os.path.join(os.path.expanduser("~/.cache/vdi-gate"), file_hash(a.video)); os.makedirs(cache, exist_ok=True)
     os.makedirs(a.out, exist_ok=True)
     log = lambda m: print(f"[{time.time() - t_start:6.1f}s] {m}", file=sys.stderr, flush=True)

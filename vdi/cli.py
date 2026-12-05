@@ -69,7 +69,7 @@ def main(argv=None) -> int:
 
     g = sub.add_parser("check", aliases=["quick-gate"], help="quick pre-check of a rendered video (no manifest)")
     g.add_argument("video")
-    g.add_argument("--platform", default="youtube-shorts", choices=plats)
+    g.add_argument("--platform", default="youtube-shorts", type=knowledge.canonical_platform, choices=plats)
     g.add_argument("--ads", action="store_true", help="use the platform's (stricter) ad safe zone")
     g.add_argument("--transcript", help="transcript text/JSON (from two agreeing ASR models)")
     g.add_argument("--script", help="script to compare the transcript with")
@@ -91,7 +91,7 @@ def main(argv=None) -> int:
     v.add_argument("--fix", action="store_true", help="regenerate rule short forms from RULES.md first")
     sub.add_parser("mcp", help="run the MCP server on stdio")
     pl = sub.add_parser("platform", help="platform spec with sources")
-    pl.add_argument("platform", choices=plats)
+    pl.add_argument("platform", type=knowledge.canonical_platform, choices=plats)
     ll = sub.add_parser("log-lesson", help="append a lesson to corpus/lessons/LESSONS-INBOX.md")
     for k in ("what", "rule", "check", "source"):
         ll.add_argument(f"--{k}", required=True)

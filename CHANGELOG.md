@@ -30,6 +30,14 @@ The gates now fail closed. This release fixes defects found by a self-audit and 
   failed. The corpus and reference docs now ship inside the package.
 - `vdi_quick_gate` (MCP) ran a multi-minute job on the server's event loop.
 - Running the guidance checks rewrote two tracked files. They are written only with `--write`.
+- `vdi check` printed the emails and keys it found into its report, `--out` file and MCP reply. Findings are now
+  masked (`email: [redacted, 21 chars]`).
+- `vdi release`: the email pattern knew only 8 domain endings; it now matches any ending except file types.
+- `vdi release`: a manifest `id` containing `../` wrote the report outside `--out`.
+- `vdi release`: the face-detection model was fetched from a moving branch with no check. It is now pinned to
+  one commit and verified against its SHA-256; a failed download is reported instead of read as "no faces".
+- `vdi check`, `vdi platform` and `vdi_brief` accept the same platform names (`shorts`, `youtube-shorts`,
+  `YouTube Shorts`, `reels`, `instagram-reels`, ...). TikTok's length limit no longer cites an Instagram article.
 
 ### Documentation
 
@@ -42,7 +50,7 @@ The gates now fail closed. This release fixes defects found by a self-audit and 
 - The two gates still use separate thresholds and separate measurement code.
 - A clean 60 fps file can fail `G-SHOT-MIN`; pixel limits are not scaled to frame width.
 - `vdi release` accepts only 1080×1920, 30 fps, 15–60 s, and its checks do not run in CI.
-- Caption logic gaps, the release gate's narrow email pattern, unmasked findings in `vdi check` reports.
+- Caption logic gaps; the release gate's shot check skips the first and last shot.
 
 ## 0.1.0 — 2026-11-23
 

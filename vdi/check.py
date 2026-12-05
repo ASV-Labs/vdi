@@ -288,6 +288,13 @@ def _black_runs(gray: np.ndarray) -> list[tuple[int, int, str]]:
 
 
 # ── OCR ──────────────────────────────────────────────────────────────────────
+def _mask(kind: str, text: str) -> str:
+    """Reports, logs and MCP replies must not carry the personal data they found: keep the kind and the length."""
+    if kind == "plan wall":   # an error banner, not personal data: the wording is the finding
+        return text[:40]
+    return f"[redacted, {len(text)} chars]"
+
+
 PII_PATTERNS = [
     ("email", re.compile(r"[A-Za-z0-9._%+•*-]+@[A-Za-z0-9-]{2,}\.(?:\s?[A-Za-z]{2,})?")),  # OCR often splits "x@y." + "com"
     ("masked email", re.compile(r"\w?[•*·●]{2,}\w*@\w+")),
@@ -385,6 +392,7 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     if unknown:
         raise ValueError(f"unknown check id(s): {', '.join(unknown)}. Valid ids: {', '.join(CHECK_IDS)}")
     want = set(only or CHECK_IDS)
+    platform = knowledge.canonical_platform(platform)   # 'shorts' and 'YouTube Shorts' mean youtube-shorts
     spec = knowledge.platform_spec(platform)
     results: list[dict] = []
     info = probe(path)
@@ -676,7 +684,7 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
         text = " ".join(w["text"] for w in sorted(fr["words"], key=lambda w: (w["box"][1] // 20, w["box"][0])))
         for name, rx in PII_PATTERNS:
             for m in rx.finditer(text):
-                pii.append({"t": fr["t"], "detail": f"{name}: {m.group(0)[:60]}"})
+                pii.append({"t": fr["t"], "detail": f"{name}: {_mask(name, m.group(0))}"})
     if "G-TEXT-EDGE" in ids:
         p = _persistent(edge_hits, 2)
         f = [{"t": h["t"], "detail": f"text at {h['key'].split(':')[0]} edge: {h['text']!r} box={h['box']} ({h['samples']} samples)"} for h in p]

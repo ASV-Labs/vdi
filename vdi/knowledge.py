@@ -6,6 +6,7 @@ vdi/corpus.py. This module only holds what `vdi check` needs to measure a file.
 from __future__ import annotations
 
 import datetime as _dt
+import re
 from functools import lru_cache
 
 import yaml
@@ -30,10 +31,25 @@ def sources() -> dict[str, dict]:
     return {s["id"]: s for s in _load("sources.yaml")["sources"]}
 
 
+# One spelling map for every tool: `vdi check`, `vdi platform`, `vdi_quick_gate` and `vdi_brief` all accept
+# both the long keys used in platforms.yaml and the short names people type.
+PLATFORM_ALIASES = {"shorts": "youtube-shorts", "youtube-short": "youtube-shorts", "yt-shorts": "youtube-shorts",
+                    "youtubeshorts": "youtube-shorts", "reels": "instagram-reels", "reel": "instagram-reels",
+                    "instagram": "instagram-reels", "ig-reels": "instagram-reels", "instagramreels": "instagram-reels",
+                    "twitter": "x", "x-twitter": "x", "youtube": "youtube-long", "tik-tok": "tiktok"}
+
+
+def canonical_platform(name: str) -> str:
+    """'YouTube Shorts', 'shorts' and 'youtube-shorts' all mean youtube-shorts. Unknown names come back unchanged."""
+    k = re.sub(r"[\s_]+", "-", str(name or "").strip().lower())
+    return PLATFORM_ALIASES.get(k, k)
+
+
 def platform_spec(platform: str) -> dict:
     p = platforms()["platforms"]
+    platform = canonical_platform(platform)
     if platform not in p:
-        raise ValueError(f"unknown platform {platform!r}; one of {list(p)}")
+        raise ValueError(f"unknown platform {platform!r}; one of {list(p)} (short names such as 'shorts' and 'reels' work too)")
     return {"key": platform, **p[platform], "house_caption_zone": platforms()["house_caption_zone"],
             "house_master": platforms()["house_master"]}
 

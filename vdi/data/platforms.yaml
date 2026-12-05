@@ -46,8 +46,8 @@ platforms:
     name: TikTok
     aspect: "9:16"
     resolution: [1080, 1920]
-    max_duration_s: {value: 600, status: secondary, source: reels-length,
-                     note: "10 min recorded in-app, 60 min uploaded. Use 600 s as the working ceiling."}
+    max_duration_s: {value: 600, status: seed, source: null,
+                     note: "House working ceiling. No source is on file for TikTok's length limits (an earlier version cited an Instagram article by mistake). Check TikTok's own help page before relying on it."}
     ad_safe_zone: {clear: {top: 0.14, bottom: 0.45, left: 0.11, right: 0.22}, status: secondary,
                    source: strike-safe-zones,
                    note: "TikTok publishes no single zone (tiktok-safe-zone); this is the 4-caption-line worst case. Use TikTok's own template for ads."}

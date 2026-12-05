@@ -136,3 +136,52 @@ def test_release_exit_code_for_invalid_manifest(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(release, "preflight", lambda a: None)
     assert release.main([str(v), "--manifest", str(m), "--out", str(tmp_path / "o")]) == 2
     assert "does not match" in capsys.readouterr().err
+
+
+# ── names, masking and paths ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name,canon", [("shorts", "youtube-shorts"), ("YouTube Shorts", "youtube-shorts"),
+                                        ("youtube-shorts", "youtube-shorts"), ("reels", "instagram-reels"),
+                                        ("Instagram_Reels", "instagram-reels"), ("twitter", "x"), ("tiktok", "tiktok")])
+def test_platform_spellings(name, canon):
+    from vdi import knowledge
+    assert knowledge.canonical_platform(name) == canon
+    assert knowledge.platform_spec(name)["key"] == canon
+
+
+@pytest.mark.parametrize("name", ["youtube-shorts", "YouTube Shorts", "shorts", "instagram-reels", "tiktok, reels", "all"])
+def test_brief_accepts_the_names_check_uses(name):
+    from vdi.corpus import corpus
+    r = corpus().brief("product-demo", name, 45, True, True)
+    assert "error" not in r, r.get("error")
+
+
+def test_brief_names_platforms_it_has_no_notes_for():
+    from vdi.corpus import corpus
+    assert "linkedin" in corpus().brief("product-demo", "linkedin", 45, True, True)["error"]
+
+
+def test_tiktok_length_does_not_cite_an_instagram_source():
+    from vdi import knowledge
+    assert knowledge.platform_spec("tiktok")["max_duration_s"]["source"] != "reels-length"
+
+
+def test_check_masks_what_it_finds():
+    assert "jane@example.org" not in check._mask("email", "jane@example.org")
+    assert check._mask("api key", "sk-abcdefghijklmnop") == "[redacted, 19 chars]"
+    assert check._mask("plan wall", "PLAN_REQUIRED") == "PLAN_REQUIRED"
+
+
+@pytest.mark.parametrize("addr", ["jane@uni.edu", "sam@agency.gov", "kim@firma.de", "pat@corp.co.uk", "ann@site.com", "joe@startup.xyz"])
+def test_release_email_pattern_is_general(addr):
+    assert dict(release.PII)["email"].search(f"contact {addr} today")
+
+
+@pytest.mark.parametrize("text", ["logo@2x.png", "lodash@4.17.21", "icon@3x.svg"])
+def test_release_email_pattern_skips_file_names_and_versions(text):
+    assert not dict(release.PII)["email"].search(text)
+
+
+def test_face_model_is_pinned_and_checksummed():
+    assert release.YUNET_COMMIT in release.YUNET_URL and "/main/" not in release.YUNET_URL
+    assert len(release.YUNET_SHA256) == 64
