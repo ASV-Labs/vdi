@@ -20,7 +20,7 @@ Every governed document in this corpus with its status. Statuses are **Draft** (
 | VDI-INDEX | `corpus/INDEX.md` | Draft | topics | Map. |
 | VDI-LESSONS-001 | `corpus/lessons/VDI-LESSONS-001_AX_series.md` | Living | - | Canonical seed; synced 2026-11-23 from the internal lessons file. |
 | VDI-LESSONS-002 | `corpus/lessons/VDI-LESSONS-002_AX_inbox_2026-11-23.md` | Living | VDI-LESSONS-001 | Dated record of lessons from the v5 edit (8.1–8.11), cited by pack rules. |
-| VDI-LESSONS-003 | `corpus/lessons/VDI-LESSONS-003_join_floor_2026-12-05.md` | Living | VDI-010 | G-JOIN-LEVEL false floor steps on an uncut take; the steady-pause floor fix and its evidence. |
+| VDI-LESSONS-003 | `corpus/lessons/VDI-LESSONS-003_join_floor_2026-12-05.md` | Living | VDI-010 | G-JOIN-LEVEL false floor steps on an uncut take and a one-box G-FACE-MATCH; the fixes and their evidence. |
 | VDI-010 | `docs/release-gate.md` | Draft | VDI-LESSONS-001 | What the gate measures and how to run it. |
 | VDI-GATE-SPEC | `vdi/release_data/gate-spec.json` | Draft | VDI-010 | Thresholds with basis; cannot_check list. |
 | VDI-GATE-MANIFEST | `vdi/release_data/manifest.schema.json` | Draft | VDI-010 | Manifest declares intent. |

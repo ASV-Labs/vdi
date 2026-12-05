@@ -1,6 +1,6 @@
 ---
 id: VDI-LESSONS-003
-title: "G-JOIN-LEVEL flagged room-tone steps on an uncut take (fixed 2026-12-05)"
+title: "False FAILs on a clean re-cut: G-JOIN-LEVEL floor steps and a one-box G-FACE-MATCH (fixed 2026-12-05)"
 status: Living document. Append; never delete a lesson, mark it superseded.
 owner: ASV Labs - Video Design Intelligence
 last_updated: 2026-12-05
