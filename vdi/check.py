@@ -594,15 +594,17 @@ def _face_match(path: str, cuts: list[int], fps: float, nframes: int) -> dict:
         return best
 
     def side(frames_idx):
+        # At least 3 detections per side, so the median drops one bad detector box: a single box (a different crop of the face) read
+        # ΔE 8.8 on a cut whose faces match within 2 (VDI-LESSONS-003). Unmeasured cuts are counted in the note.
         labs = [x for x in (face_lab((i + 0.5) / fps) for i in frames_idx) if x is not None]
-        return np.median(np.stack(labs), axis=0) if labs else None
+        return np.median(np.stack(labs), axis=0) if len(labs) >= 3 else None
 
     bounds = [0] + cuts + [nframes]
     f, warn, measured = [], [], []
     for k, cut in enumerate(cuts):
         prev_start, next_end = bounds[k], bounds[k + 2]
-        before = sorted({max(prev_start, cut - d) for d in (2, 5, 8)})
-        after = sorted({min(next_end - 1, cut + d) for d in (1, 4, 7)})
+        before = sorted({max(prev_start, cut - d) for d in range(1, 13)})
+        after = sorted({min(next_end - 1, cut + d) for d in range(0, 12)})
         lb, la = side(before), side(after)
         if la is None or lb is None:
             continue

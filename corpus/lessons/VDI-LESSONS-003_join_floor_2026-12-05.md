@@ -32,3 +32,16 @@ so nobody reads it as a PASS on the floor.
 - AX-01 re-cut (denoise from a room-tone profile, one continuous room-tone bed between words, speech leveller,
   per-join gain trim): speech steps max 1.06 dB at 22 joins, PASS. The floor was not measurable at its joins (no
   steady pause within 1.5 s), which the note now reports; the ear check at those joins stays on the list.
+
+# G-FACE-MATCH: one detector box is not a measurement (same re-cut, same day)
+
+**What happened.** The same AX-01 re-cut failed G-FACE-MATCH at 4.77 s with ΔE76 4.7, then 8.8 after a re-render.
+Only one of the three sampled frames before the cut had a detected face, and its box was a different size from the
+boxes after the cut (297 px vs 285-367 px), so the crop took in more forehead: L* 38.7 against 28.4-30.6 for every
+other detected frame within half a second. The faces matched within about 2 ΔE; the check measured the detector.
+
+**Rule.** Sample every frame up to 12 frames either side of a cut and take the median of at least 3 detections per
+side. With fewer, the cut is not measured and the existing coverage note sends it to an eye check (WARN, never PASS).
+
+**Check.** The re-cut: no false FAIL at 4.77 s; the measured cuts read 0.85-1.2 ΔE. Selftest `bad_face` still fails.
+Cost: G-FACE-MATCH decodes up to 24 frames per cut instead of 6 (about 60 s instead of 35 s on a 42 s short).
