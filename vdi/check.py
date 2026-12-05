@@ -34,6 +34,8 @@ TAIL_MIN, TAIL_MAX = 0.58, 0.85             # (0.6–0.8 s ± one 20 ms analysis
 ZERO_RUN_MS = 4.0                           # L1
 JOIN_SPEECH_DB = 2.0                        # L1
 JOIN_FLOOR_DB = 4.0                         # (room tone must not jump at a join)
+JOIN_GAP_DB = 6.0                           # a frame counts as room tone only within this of its side's floor
+JOIN_STEADY_DB = 3.0                        # ...and only if those frames are steady (IQR), i.e. a real pause, not gaps between words
 EDGE_MARGIN_PX = 16                         # L1
 MIN_CAP_PX = 28                             # L1
 FACE_DE_MAX = 3.5                           # L1
@@ -486,17 +488,30 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
                     row["speech_step_db"] = round(step, 2)
                     if abs(step) >= JOIN_SPEECH_DB:
                         f.append({"t": t, "detail": f"speech level step {step:+.1f} dB across join"})
+                # Room tone = frames within JOIN_GAP_DB of each side's own floor (10th percentile), not every frame under the speech
+                # threshold: that class also holds word onsets, decays and soft syllables, so its median moved
+                # with how much quiet speech sat near the cut and flagged steps on an uncut take (corpus/lessons
+                # VDI-LESSONS-003). A real room-tone step still moves these frames (selftest bad_floor). With no steady
+                # pause on a side the floor is not measured, and the note says so instead of implying a PASS.
                 fb0, fm0 = sp.window(t - 1.5, t - 0.04)
                 fb1, fm1 = sp.window(t + 0.04, t + 1.5)
-                if (~fm0).sum() * sp.HOP >= 0.15 and (~fm1).sum() * sp.HOP >= 0.15:
-                    fstep = float(np.percentile(fb1[~fm1], 50) - np.percentile(fb0[~fm0], 50))
+                gm0 = ~fm0 & (fb0 < (np.percentile(fb0, 10) + JOIN_GAP_DB if fb0.size else 0))
+                gm1 = ~fm1 & (fb1 < (np.percentile(fb1, 10) + JOIN_GAP_DB if fb1.size else 0))
+                steady = lambda db, gm: gm.sum() * sp.HOP >= 0.15 and np.subtract(*np.percentile(db[gm], [75, 25])) <= JOIN_STEADY_DB
+                if steady(fb0, gm0) and steady(fb1, gm1):
+                    fstep = float(np.percentile(fb1[gm1], 50) - np.percentile(fb0[gm0], 50))
                     row["floor_step_db"] = round(fstep, 2)
                     if abs(fstep) >= JOIN_FLOOR_DB:
                         f.append({"t": t, "detail": f"room-tone floor step {fstep:+.1f} dB across join"})
                 measured.append(row)
             status = "FAIL" if f else ("PASS" if measured else "NOT_RUN")
+            no_floor = sum("floor_step_db" not in r for r in measured)
+            note = None if measured else "no joins with speech on both sides"
+            if measured and no_floor:
+                note = (f"room-tone floor not measurable at {no_floor} of {len(measured)} joins (no steady pause within "
+                        f"1.5 s on one side); listen to those joins")
             results.append(_res("G-JOIN-LEVEL", status, measured, f"< {JOIN_SPEECH_DB} dB speech, < {JOIN_FLOOR_DB} dB floor", f,
-                                note=None if measured else "no joins with speech on both sides"))
+                                note=note))
 
     # video structure
     if "G-BLACK" in want and gray is not None:

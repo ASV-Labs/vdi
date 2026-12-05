@@ -19,6 +19,7 @@ EXPECT_FAIL = {
     "bad_tail": ["G-TAIL"],
     "bad_zero": ["G-DIGITAL-ZERO"],
     "bad_join": ["G-JOIN-LEVEL"],
+    "bad_floor": ["G-JOIN-LEVEL"],
     "bad_edge": ["G-TEXT-EDGE"],
     "bad_safe": ["G-TEXT-SAFE"],
     "bad_small": ["G-TEXT-SIZE"],
