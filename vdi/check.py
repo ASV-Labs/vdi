@@ -236,11 +236,20 @@ def _dropouts(x: np.ndarray, sr: int = 48000) -> tuple[list[tuple[float, float]]
     encoder smears it, and by how much depends on the encoder. With ffmpeg 6.1 a 12 ms gap keeps 5.6 ms of
     exact zeros; on a CI runner with ffmpeg 9.1 the exact-zero test (|x| < 1e-7 for 4 ms) no longer found the
     same gap. So a dropout is counted as every sample staying below ZERO_DBFS for ZERO_RUN_MS. Room tone in
-    the one real render measured here never gets quieter than -56 dBFS over 4 ms."""
+    the one real render measured here never gets quieter than -56 dBFS over 4 ms.
+
+    Only the programme is judged: from the first to the last sample above -60 dBFS. Silence before the first
+    sound and a fade to silence after the last one are not dropouts. A voice track gated to digital silence in
+    its pauses does fail: that is the pumping the rule exists to catch."""
     edge = int(0.02 * sr)
-    z = np.abs(x) < 10 ** (ZERO_DBFS / 20)
-    z[:edge] = False
-    z[-edge:] = False
+    a = np.abs(x)
+    loud = np.flatnonzero(a >= 10 ** (-60 / 20))
+    if not len(loud):
+        return [], None
+    lo, hi = max(int(loud[0]), edge), min(int(loud[-1]) + 1, len(x) - edge)
+    z = a < 10 ** (ZERO_DBFS / 20)
+    z[:lo] = False
+    z[hi:] = False
     d = np.diff(np.concatenate([[0], z.view(np.int8), [0]]))
     runs = [(float(s0 / sr), float((e0 - s0) / sr * 1000)) for s0, e0 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1))
             if (e0 - s0) / sr * 1000 >= ZERO_RUN_MS]
@@ -249,8 +258,8 @@ def _dropouts(x: np.ndarray, sr: int = 48000) -> tuple[list[tuple[float, float]]
     quietest = None
     if n > k + 40:
         pk = np.abs(x[: n * hop]).reshape(n, hop).max(axis=1)
-        win = np.max(np.stack([pk[i: n - k + 1 + i] for i in range(k)]), axis=0)[20:-20]
-        quietest = round(float(20 * np.log10(win.min() + 1e-12)), 1)
+        win = np.max(np.stack([pk[i: n - k + 1 + i] for i in range(k)]), axis=0)[lo // hop: max(hi // hop - k, lo // hop + 1)]
+        quietest = round(float(20 * np.log10(win.min() + 1e-12)), 1) if len(win) else None
     return runs, quietest
 
 
@@ -328,17 +337,24 @@ def _clean(text: str, secrets: list[str]) -> str:
         if name != "plan wall":
             text = rx.sub(lambda m: _mask(name, m.group(0)), text)
     for sec in secrets:
+        if sec == _CODE_CONTEXT:   # a sign-in code can sit on another OCR line from the word "code": mask bare digits
+            text = re.sub(r"(?<!\d)\d{4,8}(?!\d)", lambda m: f"[redacted, {len(m.group(0))} digits]", text)
+            continue
         for tok in sec.split():
             if len(tok) >= 3 and tok in text:
                 text = text.replace(tok, f"[redacted, {len(tok)} chars]")
     return text
 
 
+_CODE_CONTEXT = "\x00code-context"   # marker in a frame's secrets list: the frame mentions a code / OTP / 2FA
+
+
 PII_PATTERNS = [
     ("email", re.compile(r"[A-Za-z0-9._%+•*-]+@[A-Za-z0-9-]{2,}\.(?:\s?[A-Za-z]{2,})?")),  # OCR often splits "x@y." + "com"
     ("masked email", re.compile(r"\w?[•*·●]{2,}\w*@\w+")),
     ("gmail-like", re.compile(r"@(gmail|outlook|hotmail|yahoo|icloud|proton)\b", re.I)),
-    ("api key", re.compile(r"\b(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[bpa]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})")),
+    ("api key", re.compile(r"\b(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_\w{10,}|AKIA[0-9A-Z]{16}|xox[bpar]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,})")),
+    ("secret assignment", re.compile(r"(api[_-]?key|secret|access[_-]?token|bearer)\s*[:=]\s*\S{8,}", re.I)),
     ("one-time code", re.compile(r"(code|otp|verification|2fa)\D{0,20}\b\d{4,8}\b", re.I)),
     ("plan wall", re.compile(r"PLAN[_ ]REQUIRED|RATE[_ ]LIMITED|upgrade to (pro|plus|premium)", re.I)),
 ]
@@ -524,8 +540,11 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
         if "G-DIGITAL-ZERO" in want:
             runs, quietest = _dropouts(x)
             f = [{"t": round(t, 3), "detail": f"{ms:.1f} ms below {ZERO_DBFS:.0f} dBFS (digital silence)"} for t, ms in runs]
-            results.append(_res("G-DIGITAL-ZERO", "FAIL" if f else "PASS", {"runs": len(f), "quietest_4ms_dbfs": quietest},
-                                f"no run ≥ {ZERO_RUN_MS} ms below {ZERO_DBFS:.0f} dBFS", f[:20]))
+            if not np.any(np.abs(x) >= 10 ** (-60 / 20)):
+                results.append(_res("G-DIGITAL-ZERO", "NOT_RUN", None, None, note="no sound above −60 dBFS in this file"))
+            else:
+                results.append(_res("G-DIGITAL-ZERO", "FAIL" if f else "PASS", {"runs": len(f), "quietest_4ms_dbfs": quietest},
+                                    f"no run ≥ {ZERO_RUN_MS} ms below {ZERO_DBFS:.0f} dBFS", f[:20]))
         if "G-TAIL" in want:
             end = sp.last_speech_end()
             if not sp.speech_present or end is None:
@@ -702,6 +721,8 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
         text = " ".join(w["text"] for w in sorted(fr["words"], key=lambda w: (w["box"][1] // 20, w["box"][0])))
         found = [(name, m.group(0)) for name, rx in PII_PATTERNS for m in rx.finditer(text)]
         secrets = [m for name, m in found if name != "plan wall"]
+        if re.search(r"\b(code|otp|verification|2fa)\b", text, re.I):
+            secrets.append(_CODE_CONTEXT)
         for name, m in found:
             pii.append({"t": fr["t"], "detail": f"{name}: {_mask(name, m)}"})
         for w in fr["words"]:

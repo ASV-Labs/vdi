@@ -362,3 +362,87 @@ def test_lessons_inbox_for_an_installed_package_is_writable_from_anywhere(monkey
     assert p == tmp_path / "data" / "vdi" / "lessons-inbox.md"
     monkeypatch.setattr(knowledge, "lessons_inbox", paths.lessons_inbox)
     assert Path(knowledge.log_lesson("what", "rule", "check", "source")).is_file()
+
+
+# ── the reviewer's last pass (round 4) ───────────────────────────────────────
+
+def _tone(seconds=3.0, sr=48000, level=0.01, seed=5):
+    import numpy as np
+    return np.random.default_rng(seed).standard_normal(int(seconds * sr)).astype("float32") * level
+
+
+def test_dropout_in_the_middle_is_found():
+    x = _tone()
+    x[72000:72480] = 0.0
+    runs, quietest = check._dropouts(x)
+    assert len(runs) == 1 and abs(runs[0][0] - 1.5) < 0.001 and quietest < -100
+
+
+def test_fade_out_and_silence_at_either_end_are_not_dropouts():
+    import numpy as np
+    x = _tone()
+    x[-7200:] *= np.linspace(1, 0, 7200) ** 3                   # 150 ms fade to digital silence
+    x = np.concatenate([np.zeros(9600, "float32"), x, np.zeros(24000, "float32")])   # 0.2 s lead-in, 0.5 s of nothing after
+    runs, quietest = check._dropouts(x)
+    assert runs == [] and quietest > -70, (runs, quietest)
+
+
+def test_a_silent_file_has_no_programme_to_judge():
+    import numpy as np
+    assert check._dropouts(np.zeros(48000 * 2, "float32")) == ([], None)
+
+
+@pytest.mark.parametrize("secret", ["github_pat_11ABCDEF1234567890", "eyJhbGciOiJIUzI1NiIs.eyJzdWIiOiIxMjM0NTYifQ", "API_KEY=supersecret99"])
+def test_quick_check_knows_the_key_shapes_the_release_gate_knows(secret):
+    out = check._ocr_checks(_ocr_frame([("token", (200, 600, 90, 16)), (secret, (300, 600, 400, 16))]), {"G-PII", "G-TEXT-SIZE"},
+                            "youtube-shorts", False, 2.0)
+    assert next(x for x in out if x["id"] == "G-PII")["status"] == "FAIL"
+    assert secret not in json.dumps(out) and secret.split("=")[-1] not in json.dumps(out)
+
+
+def test_sign_in_code_on_another_line_is_masked_in_layout_findings():
+    words = [("OTP:", (300, 39, 80, 30)), ("Your", (420, 38, 80, 30)), ("verification", (520, 38, 200, 30)), ("839201", (300, 1850, 140, 40))]
+    out = check._ocr_checks(_ocr_frame(words), {"G-TEXT-SAFE"}, "youtube-shorts", False, 2.0)
+    assert next(x for x in out if x["id"] == "G-TEXT-SAFE")["status"] == "FAIL"
+    assert "839201" not in json.dumps(out)
+
+
+def test_missing_tesseract_hint_is_shown_for_a_named_ocr_check(monkeypatch, tmp_path, capsys):
+    v = tmp_path / "v.mp4"
+    v.write_bytes(b"x")
+    real = shutil.which
+    monkeypatch.setattr(cli.shutil, "which", lambda n, *a, **k: None if n == "tesseract" else (real(n, *a, **k) or "/usr/bin/" + n))
+    monkeypatch.setattr(check, "run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop here")))
+    for only, shown in (("G-PII", True), ("G-LOUDNESS", False)):
+        try:
+            cli.main(["check", str(v), "--only", only])
+        except BaseException:
+            pass
+        assert ("tesseract not found" in capsys.readouterr().err) is shown, only
+
+
+def test_release_stops_when_a_named_source_file_is_missing(tmp_path, monkeypatch, capsys):
+    v = tmp_path / "v.mp4"
+    v.write_bytes(b"x")
+    (tmp_path / "take1.wav").write_bytes(b"x")
+    m = tmp_path / "m.json"
+    m.write_text(json.dumps({"id": "t", "script_text": "hi", "evidence_beats": [],
+                             "source_audio": [{"path": str(tmp_path / "take1.wav")}, {"path": str(tmp_path / "missing_take2.wav")}]}), encoding="utf-8")
+    monkeypatch.setattr(release, "preflight", lambda a: None)
+    assert release.main([str(v), "--manifest", str(m), "--out", str(tmp_path / "o")]) == 2
+    err = capsys.readouterr().err
+    assert "missing_take2.wav" in err and "nothing was checked" in err and not (tmp_path / "o").exists()
+
+
+@needs_ffmpeg
+def test_release_says_when_the_speech_model_heard_nothing(clip, tmp_path, monkeypatch):
+    pytest.importorskip("scipy"); pytest.importorskip("cv2")
+    man = tmp_path / "m.json"
+    man.write_text(json.dumps({"id": "quiet", "script_text": "hello there", "evidence_beats": [],
+                               "source_audio": [{"path": str(clip / "src.wav")}]}), encoding="utf-8")
+    monkeypatch.setattr(release, "preflight", lambda a: None)
+    monkeypatch.setattr(release, "transcribe", lambda *a, **k: [])
+    release.main([str(clip / "v.mp4"), "--manifest", str(man), "--out", str(tmp_path / "o"), "--cache", str(tmp_path / "c"), "--skip-ocr"])
+    rep = json.loads((tmp_path / "o" / "quiet.gate.json").read_text(encoding="utf-8"))
+    gaps = next(c for c in rep["checks"] if c["check"].startswith("inter-sentence gaps"))
+    assert gaps["status"] == "NOT_RUN" and gaps["blocking"] and "heard no words" in json.dumps(gaps) and "skip-asr" not in json.dumps(gaps)

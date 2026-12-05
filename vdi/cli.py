@@ -26,7 +26,7 @@ def _check(a) -> int:
     from . import check
     require(binaries=("ffmpeg", "ffprobe"))
     ocr_ids = {"G-TEXT-EDGE", "G-TEXT-SAFE", "G-TEXT-SIZE", "G-PII"}
-    if not shutil.which("tesseract") and (not getattr(a, "only", None) or ocr_ids & set(a.only)):
+    if not shutil.which("tesseract") and (not getattr(a, "only", None) or ocr_ids & set(a.only.split(","))):
         print("vdi check: tesseract not found — the 4 OCR checks (text edge, UI zone, text size, personal data) cannot "
               "run, so the verdict will be INCOMPLETE (exit 2) unless you pass --allow-partial "
               "(brew install tesseract / apt-get install tesseract-ocr)", file=sys.stderr)

@@ -895,7 +895,7 @@ def preflight(a):
     from .preflight import require
     if not os.path.isfile(a.video): sys.exit(f"vdi release: video not found: {a.video}")
     if not a.manifest or not os.path.isfile(a.manifest): sys.exit("vdi release: --manifest <manifest.json> is required (see examples/v4/manifests/)")
-    mods = ["numpy", "scipy", "cv2"] + ([] if a.skip_asr else ["faster_whisper"]) + ([] if a.skip_ocr else ["pytesseract"])
+    mods = ["numpy", "scipy", "cv2", "jsonschema"] + ([] if a.skip_asr else ["faster_whisper"]) + ([] if a.skip_ocr else ["pytesseract"])
     require(binaries=("ffmpeg", "ffprobe") + (() if a.skip_ocr else ("tesseract",)), modules=mods, extra_hint="[release]")
     if not a.skip_asr:
         print("vdi release: runs two Whisper models (small.en + medium.en). First run downloads ~2 GB; on 2 CPU cores expect "
@@ -911,6 +911,11 @@ def main(argv=None):
     if problems:
         print("vdi release: the manifest does not match vdi/release_data/manifest.schema.json, so nothing was checked:", file=sys.stderr)
         for pr in problems[:20]: print(f"  - {pr}", file=sys.stderr)
+        return 2
+    missing = [s["path"] for s in man.get("source_audio", []) if not os.path.exists(s["path"])]
+    if missing:   # a take the gate cannot open is a take whose cuts and word endings would go unchecked
+        print("vdi release: source audio named in the manifest was not found, so nothing was checked:", file=sys.stderr)
+        for pth in missing: print(f"  - {pth}", file=sys.stderr)
         return 2
     vid = report_id(man.get("id"), a.video)
     cache = a.cache or os.path.join(os.path.expanduser("~/.cache/vdi-gate"), file_hash(a.video)); os.makedirs(cache, exist_ok=True)
@@ -938,8 +943,9 @@ def main(argv=None):
     else:
         wrows = []; checks.append(result("word endings against the source envelopes (full band and >= 3.5 kHz)", "FAIL", "no source audio aligned", ["could not locate the final's speech in any source file"]))
     checks.append(check_ending(final, dur))
-    if medium: checks.append(check_sentence_gaps(final, medium))
-    else: checks.append(not_run("inter-sentence gaps", "skipped by --skip-asr", blocking=True, catches="rushed joins"))
+    if a.skip_asr: checks.append(not_run("inter-sentence gaps", "skipped by --skip-asr", blocking=True, catches="rushed joins"))
+    elif not medium: checks.append(not_run("inter-sentence gaps", "the speech model heard no words in this file", blocking=True, catches="rushed joins"))
+    else: checks.append(check_sentence_gaps(final, medium))
     checks.append(check_join_levels(final, joins)); checks.append(check_dropouts(a.video)); log("audio checks")
     if not a.skip_asr: checks.append(check_script(agreed, disagree, man))
     else: checks.append(not_run("spoken words vs script (differences must be on the owner-accepted list)",

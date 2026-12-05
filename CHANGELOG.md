@@ -67,6 +67,17 @@ see 3 (its reader cut `release.py` short), and found these gaps, now closed:
 - The tesseract warning is printed only when an OCR check was asked for.
 - CI now runs the release gate on a generated clip with the speech and OCR stages skipped.
 
+The reviewer then ruled on that second set: all five of its merge conditions met, verdict "yes, merge and tag as
+experimental". It listed follow-ups, also done here:
+
+- `G-DIGITAL-ZERO` judges only the programme, from the first to the last sound above −60 dBFS, so a fade to
+  silence at the end is not a dropout. A voice track gated to digital silence in its pauses still fails.
+- `vdi check` knows the key shapes `vdi release` knows (`github_pat_…`, JWTs, `api_key=…`), and a sign-in code on
+  a different line from the word "code" is masked in layout findings.
+- `vdi release` stops with exit 2 when a source file named in the manifest is missing, instead of checking the
+  takes it could find. A full speech run that hears no words says so (it was labelled "skipped by --skip-asr").
+- `jsonschema` is checked in the release gate's pre-flight.
+
 ### Documentation
 
 - README: corrected seven claims the code did not support, including the proof graphic's "human reviewer"
