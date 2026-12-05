@@ -16,6 +16,9 @@ The gates now fail closed. This release fixes defects found by a self-audit and 
   misspelt key can no longer switch a check off. Keys starting with `_` are comments.
 - **`G-FORMAT` is stricter:** the container must be MP4, AAC must be the LC profile, and an MP4 whose faststart
   layout cannot be read fails instead of passing.
+- **`G-DIGITAL-ZERO` counts digital silence, not only exact zeros:** a run of 4 ms where every sample is below
+  −80 dBFS. The exact-zero test depended on the AAC encoder: the same 12 ms dropout that fails with ffmpeg 6.1
+  passed on a CI runner with ffmpeg 9.1. The result now also reports the quietest 4 ms in the file.
 
 ### Fixed
 

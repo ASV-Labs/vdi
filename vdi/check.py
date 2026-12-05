@@ -32,6 +32,7 @@ MIN_SHOT_FRAMES = 12                        # L1
 MAX_BLACK_FRAMES = 1                        # L1
 TAIL_MIN, TAIL_MAX = 0.58, 0.85             # (0.6–0.8 s ± one 20 ms analysis frame)
 ZERO_RUN_MS = 4.0                           # L1
+ZERO_DBFS = -80.0                           # "digital zero" as it survives a lossy encode: see _dropouts
 JOIN_SPEECH_DB = 2.0                        # L1
 JOIN_FLOOR_DB = 4.0                         # (room tone must not jump at a join)
 EDGE_MARGIN_PX = 16                         # L1
@@ -65,7 +66,7 @@ CHECKS = [
     Check("G-SHOT-MIN", "Shortest shot", "shot boundaries from frame differences", f"every shot ≥ {MIN_SHOT_FRAMES} frames", ["ffmpeg"], ["bad_flash", "bad_black"]),
     Check("G-TAIL", "End hold after last word", "last speech (full-band and ≥3.5 kHz envelope) → end of file",
           f"{TAIL_MIN:.2f}–{TAIL_MAX:.2f} s", ["ffmpeg"], ["bad_tail"]),
-    Check("G-DIGITAL-ZERO", "Room tone continuity", "runs of exact-zero samples inside the programme", f"no run ≥ {ZERO_RUN_MS} ms", ["ffmpeg"], ["bad_zero"]),
+    Check("G-DIGITAL-ZERO", "Room tone continuity", "runs of digital silence inside the programme (every sample below −80 dBFS)", f"no run ≥ {ZERO_RUN_MS} ms", ["ffmpeg"], ["bad_zero"]),
     Check("G-JOIN-LEVEL", "Level across joins", "speech level and room-tone floor 1 s either side of each cut / supplied join",
           f"speech step < {JOIN_SPEECH_DB} dB; floor step < {JOIN_FLOOR_DB} dB", ["ffmpeg"], ["bad_join"]),
     Check("G-TEXT-EDGE", "Text cropped at frame edge", "OCR word boxes vs left/right edge, persistent ≥ 2 samples",
@@ -226,6 +227,31 @@ class _Speech:
     def window(self, t0: float, t1: float):
         a, b = max(int(t0 / self.HOP), 0), min(int(t1 / self.HOP), len(self.rms_db))
         return self.rms_db[a:b], self.mask[a:b]
+
+
+def _dropouts(x: np.ndarray, sr: int = 48000) -> tuple[list[tuple[float, float]], float | None]:
+    """Runs of digital silence inside the programme, as (start_s, length_ms), and the level of the quietest 4 ms.
+
+    A join that drops to digital zero in the edit does not stay at exact zero in the delivered file: the AAC
+    encoder smears it, and by how much depends on the encoder. With ffmpeg 6.1 a 12 ms gap keeps 5.6 ms of
+    exact zeros; on a CI runner with ffmpeg 9.1 the exact-zero test (|x| < 1e-7 for 4 ms) no longer found the
+    same gap. So a dropout is counted as every sample staying below ZERO_DBFS for ZERO_RUN_MS. Room tone in
+    the one real render measured here never gets quieter than -56 dBFS over 4 ms."""
+    edge = int(0.02 * sr)
+    z = np.abs(x) < 10 ** (ZERO_DBFS / 20)
+    z[:edge] = False
+    z[-edge:] = False
+    d = np.diff(np.concatenate([[0], z.view(np.int8), [0]]))
+    runs = [(float(s0 / sr), float((e0 - s0) / sr * 1000)) for s0, e0 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1))
+            if (e0 - s0) / sr * 1000 >= ZERO_RUN_MS]
+    hop, k = sr // 1000, int(ZERO_RUN_MS)
+    n = len(x) // hop
+    quietest = None
+    if n > k + 40:
+        pk = np.abs(x[: n * hop]).reshape(n, hop).max(axis=1)
+        win = np.max(np.stack([pk[i: n - k + 1 + i] for i in range(k)]), axis=0)[20:-20]
+        quietest = round(float(20 * np.log10(win.min() + 1e-12)), 1)
+    return runs, quietest
 
 
 def _power_mean_db(db: np.ndarray) -> float:
@@ -474,19 +500,10 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
         x = _audio(path)
         sp = _Speech(x)
         if "G-DIGITAL-ZERO" in want:
-            sr = 48000
-            edge = int(0.02 * sr)
-            z = np.abs(x) < 1e-7
-            z[:edge] = False
-            z[-edge:] = False
-            f = []
-            d = np.diff(np.concatenate([[0], z.view(np.int8), [0]]))
-            starts, ends = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
-            for s0, e0 in zip(starts, ends):
-                ms = (e0 - s0) / sr * 1000
-                if ms >= ZERO_RUN_MS:
-                    f.append({"t": round(s0 / sr, 3), "detail": f"{ms:.1f} ms of digital zero"})
-            results.append(_res("G-DIGITAL-ZERO", "FAIL" if f else "PASS", len(f), f"no run ≥ {ZERO_RUN_MS} ms", f[:20]))
+            runs, quietest = _dropouts(x)
+            f = [{"t": round(t, 3), "detail": f"{ms:.1f} ms below {ZERO_DBFS:.0f} dBFS (digital silence)"} for t, ms in runs]
+            results.append(_res("G-DIGITAL-ZERO", "FAIL" if f else "PASS", {"runs": len(f), "quietest_4ms_dbfs": quietest},
+                                f"no run ≥ {ZERO_RUN_MS} ms below {ZERO_DBFS:.0f} dBFS", f[:20]))
         if "G-TAIL" in want:
             end = sp.last_speech_end()
             if not sp.speech_present or end is None:
