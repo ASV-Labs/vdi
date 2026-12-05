@@ -188,12 +188,18 @@ def main(argv=None) -> int:
         print(f"{t:<34}{present:>6}{len(miss):>5}{words:>8}{len(ids):>6}{nlab:>8}{nrules:>6}")
     print("-" * len(hdr))
     print(f"{'TOTAL':<34}{tot_files:>6}{'':>5}{tot_words:>8}{len(all_src):>6}{tot_labels:>8}{tot_rules:>6}")
-    unver = 0
+    unver = ext = own_only = 0
     for f in glob.glob(os.path.join(cdir, "[01][0-9]_*", "RULES.md")):
-        unver += sum(1 for line in open(f, encoding="utf-8") if RULE.match(line.rstrip("\n")) and "[UNVERIFIED" in line)
-    n = len(rules) or 1
-    print(f"rules: {len(rules)} · {len(rules) - unver} ({(len(rules) - unver) / n:.0%}) grounded in an AX measurement or a cited "
-          f"source · {unver} marked [UNVERIFIED]")
+        for line in open(f, encoding="utf-8"):
+            if not RULE.match(line.rstrip("\n")):
+                continue
+            unver += "[UNVERIFIED" in line
+            ext += "[SRC " in line
+            own_only += "[AX " in line and "[SRC " not in line
+    # Plain counts, no "grounded" percentage: an [AX] label points at this project's own production records,
+    # which are not published, so it is evidence a reader cannot check.
+    print(f"rules: {len(rules)} · {ext} cite an outside source [SRC] · {own_only} cite only this project's own records [AX] · "
+          f"{unver} carry an [UNVERIFIED] tag")
     print(f"labels: {counts['AX']} [AX] · {counts['SRC']} [SRC] · {counts['UNVERIFIED']} [UNVERIFIED]")
     if not IN_CLONE:
         print("repository documents: NOT_RUN (installed package, not a clone; only the shipped corpus was validated)")

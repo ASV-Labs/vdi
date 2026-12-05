@@ -50,7 +50,7 @@ def caption_zone(platform: str, ads: bool = False) -> dict:
 
 
 def log_lesson(what_happened: str, rule: str, check: str, source: str, author: str = "agent") -> str:
-    """Append a lesson to 00_Lessons/LESSONS-INBOX.md for a curator to fold into VDI-LESSONS-* and the packs."""
+    """Append a lesson to the lessons inbox (corpus/lessons/LESSONS-INBOX.md in a clone) for a curator to fold into VDI-LESSONS-* and the packs."""
     for name, val in (("what_happened", what_happened), ("rule", rule), ("check", check), ("source", source)):
         if not val or not val.strip():
             raise ValueError(f"{name} is required")

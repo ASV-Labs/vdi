@@ -114,7 +114,7 @@
         "small.en",
         "medium.en"
       ],
-      "note": "pass audio as a float32 numpy array; the av decode path is broken in this environment"
+      "note": "pass audio as a float32 numpy array (decoded with ffmpeg) rather than a file path"
     }
   },
   "cannot_check": [

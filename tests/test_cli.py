@@ -83,7 +83,7 @@ def test_check_missing_file_is_exit_2():
 def test_validate_from_any_cwd():
     r = run_vdi("validate")
     assert r.returncode == 0, r.stdout[-2000:]
-    assert "grounded in an AX measurement" in r.stdout
+    assert "cite an outside source [SRC]" in r.stdout
 
 
 def test_corpus_env_override_has_clear_error():

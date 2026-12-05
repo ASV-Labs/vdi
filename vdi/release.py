@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vdi release - the VDI release gate for short-form video (formerly video_gate.py; logic unchanged).
+"""vdi release - the VDI release gate for short-form video.
 
     vdi release <final.mp4> --manifest <manifest.json> [--out DIR] [--cache DIR] [--skip-asr] [--skip-ocr]
 

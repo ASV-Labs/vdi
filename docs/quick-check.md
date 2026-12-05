@@ -16,13 +16,20 @@ gate exit 0 → independent review READY → owner approval (see `AGENTS.md`).
 
 ```bash
 pip install -e .                                  # + ffmpeg, tesseract on PATH
-vdi check final.mp4 --platform youtube-shorts            # exit 0 pass / 1 fail / 2 couldn't run
+vdi check final.mp4 --platform youtube-shorts            # exit 0 pass / 1 fail / 2 incomplete or couldn't run
 vdi check final.mp4 --platform instagram-reels --ads     # stricter ad safe zone
 vdi check final.mp4 --script s.md --transcript t.txt --accepted a.txt   # said vs scripted
 vdi selftest                          # proves every check on synthetic known-bad files (~90 s)
 vdi platform tiktok                   # platform spec with sources
 vdi log-lesson --what … --rule … --check … --source …
 ```
+
+**Verdicts.** `FAIL` (exit 1): at least one check failed. `INCOMPLETE` (exit 2): no check failed, but at least one
+could not run, for example the four OCR checks when tesseract is missing, or video checks on a file with no video
+stream. It is not a pass; `--allow-partial` makes it exit 0 while the verdict still reads INCOMPLETE.
+`PASS-AUTOMATED` (exit 0): every check that could run passed. A check with nothing to measure, or one you did not
+ask for (`G-SCRIPT-DIFF` without `--transcript` and `--script`), shows `NOT_RUN` and is listed in the verdict line.
+An unknown id in `--only` is an error, not an empty pass.
 
 MCP (`vdi mcp`): `vdi_quick_gate`; `vdi_log_lesson` when `VDI_ENABLE_WRITE_TOOLS=1`.
 

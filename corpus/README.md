@@ -19,7 +19,7 @@ being copied into each.
 - **One series.** All internal evidence comes from the AX series: AX-01…AX-05, five 40–47 s vertical
   shorts, one presenter, one room, one product, edits v1–v5, Nov 22–23 2026.
 - **No watch-time data yet.** None of these videos has posted, so no rule is backed by retention numbers.
-- `vdi validate` prints the current provenance count and grounded ratio.
+- `vdi validate` prints the current counts: rules that cite an outside source, rules that cite only this project's own records, and rules tagged `[UNVERIFIED]`.
 
 ## Provenance labels
 

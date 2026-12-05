@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vdi"
-version = "0.1.0"
+version = "0.1.1"
 description = "Video Design Intelligence: render gates, a sourced corpus and an MCP server for honest, finished short-form product videos. Code MIT; corpus/ CC BY 4.0."
 readme = "README.md"
 license = "MIT"

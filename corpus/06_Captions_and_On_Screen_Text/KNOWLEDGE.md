@@ -52,7 +52,7 @@ OCR the caption band of every frame at 10 fps on a bright-pixel mask; a band row
 
 ## Two models
 
-faster-whisper small.en and medium.en, int8 on CPU, audio passed as a float32 numpy array (the av decode path is broken in this environment). [AX ax-reviewer: tr.py]
+faster-whisper small.en and medium.en, int8 on CPU, audio passed as a float32 numpy array (decoded with ffmpeg rather than passed as a file path). [AX ax-reviewer: tr.py]
 
 ## Clearance
 
