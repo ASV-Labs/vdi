@@ -38,7 +38,7 @@ MCP (`vdi mcp`): `vdi_quick_gate`; `vdi_log_lesson` when `VDI_ENABLE_WRITE_TOOLS
 | G-SHOT-MIN | frame-difference cuts; ≥ 3-frame motion runs = one transition | any shot < 12 frames | bad_flash (good contains an 8-frame animated slide and must pass) |
 | G-TAIL | last speech (full band or ≥ 3.5 kHz) → end | outside 0.58–0.85 s | bad_tail |
 | G-DIGITAL-ZERO | exact-zero sample runs | any ≥ 4 ms inside the programme | bad_zero |
-| G-JOIN-LEVEL | speech level and room-tone floor ±1 s at each cut / `--joins` | speech step ≥ 2 dB or floor step ≥ 4 dB | bad_join |
+| G-JOIN-LEVEL | speech level ±1 s and room-tone floor ±1.5 s at each cut / `--joins`; floor = steady pause frames only, else noted as not measurable (VDI-LESSONS-003) | speech step ≥ 2 dB or floor step ≥ 4 dB | bad_join, bad_floor |
 | G-TEXT-EDGE | OCR word boxes (2 fps, normal + inverted) | text within 16 px of left/right edge for ≥ 2 samples | bad_edge |
 | G-TEXT-SAFE | OCR word boxes vs keep-clear zone | text-like words in the zone for ≥ 2 samples | bad_safe |
 | G-TEXT-SIZE | tallest word per OCR line | < 28 px text held ≥ 1.5 s | bad_small |

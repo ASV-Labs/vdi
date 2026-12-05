@@ -208,11 +208,17 @@ def build(out_dir: Path) -> dict[str, Path]:
     make("bad_flash", frames=tl_flash)
     make("bad_tail", dur=SPEECH_END + 0.1)
     z = good_audio.copy()
-    z[int(4.5 * SR): int(4.512 * SR)] = 0.0
+    # 100 ms: several whole AAC frames (1024 samples = 21 ms, 2048-sample windows) of zeros. A 12 ms run sat inside one
+    # frame, and ffmpeg 9.1's AAC
+    # encoder (macOS CI, Dec 2026) no longer decodes it as exact zeros.
+    z[int(4.5 * SR): int(4.6 * SR)] = 0.0
     make("bad_zero", audio=z)
     v2 = voice.copy()
     v2[int(3.0 * SR): int(6.0 * SR)] *= 10 ** (4.5 / 20)
     make("bad_join", audio=master(v2, room, tmp=tmp))
+    r2 = room.copy()
+    r2[int(3.0 * SR): int(6.0 * SR)] *= 10 ** (8 / 20)  # room tone jumps 8 dB for one shot, voice unchanged
+    make("bad_floor", audio=master(voice, r2, tmp=tmp))
     # a zoomed wide terminal: panel fills the frame edge to edge and lines run off the right side
     # lines start left of the frame and run past the right edge: cropped on BOTH sides
     make("bad_edge", frames=timeline([shots[0], shot_image(1, panel_full=True, term_x=-70, lines=[
