@@ -99,6 +99,32 @@ def main(keep: bool = False) -> int:
     expect("G-JOIN-LEVEL counts only cuts it measured", jl["status"] in ("PASS", "NOT_RUN")
            and all(len(row) > 1 for row in (jl["measured"] or [])), str(jl["measured"])[:160])
 
+    print("other frame rates and sizes — the same rule, not the same number of frames or pixels:")
+
+    def variant(src, name, *vf):
+        dst = out / f"{name}.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(fx[src]), *vf, "-c:v", "libx264", "-preset", "veryfast",
+                        "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(dst)], check=True)
+        return str(dst)
+
+    def status(path, cid):
+        return next(c for c in gate.run(path, only=[cid])["checks"] if c["id"] == cid)
+
+    r = gate.run(variant("good", "good_60", "-r", "60"))
+    expect("clean file at 60 fps → nothing fails", not r["failed"], f"failed={r['failed']}")
+    c = status(variant("bad_flash", "bad_flash_60", "-r", "60"), "G-SHOT-MIN")
+    expect("bad_flash at 60 fps → G-SHOT-MIN FAIL", c["status"] == "FAIL", str(c["measured"]))
+    c = status(variant("bad_black", "bad_black_60", "-r", "60"), "G-BLACK")
+    expect("bad_black at 60 fps → G-BLACK FAIL", c["status"] == "FAIL", str(c["measured"]))
+    good_720 = variant("good", "good_720", "-vf", "scale=720:1280:flags=lanczos")
+    for cid in ("G-TEXT-SIZE", "G-TEXT-EDGE"):
+        c = status(good_720, cid)
+        expect(f"clean file at 720×1280 → {cid} PASS", c["status"] == "PASS", str(c["findings"])[:200])
+    c = status(variant("bad_small", "bad_small_720", "-vf", "scale=720:1280:flags=lanczos"), "G-TEXT-SIZE")
+    expect("bad_small at 720×1280 → G-TEXT-SIZE FAIL", c["status"] == "FAIL", str(c["measured"]))
+    c = status(variant("bad_edge", "bad_edge_720", "-vf", "scale=720:1280:flags=lanczos"), "G-TEXT-EDGE")
+    expect("bad_edge at 720×1280 → G-TEXT-EDGE FAIL", c["status"] == "FAIL", str(c["measured"]))
+
 
     if not keep:
         shutil.rmtree(out, ignore_errors=True)

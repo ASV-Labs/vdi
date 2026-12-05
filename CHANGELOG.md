@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased (0.2)
+
+Wrong results on valid video, from the audit's "gates that fail good video" list.
+
+- **Frame rate.** A clean 60 fps file failed `G-SHOT-MIN` with 2-frame "shots". The cut detector's rule was tuned
+  at 30 fps; above that it now compares every 2nd (or Nth) frame at each offset, so a one-frame flash is still
+  found. The minimum shot is 0.4 s at any rate (12 frames at 30 fps) and the black-frame allowance is one 30 fps
+  frame of time. Proven on the self-test fixtures re-encoded at 60 fps and on synthetic frames at 24–120 fps.
+  Not yet proven on footage shot at 60 fps.
+- **Frame size.** The 28 px text floor and 16 px edge margin were absolute. They now scale with the frame's short
+  side from the 1080-wide frame they were measured on, and the result says when a limit was scaled. Proven on the
+  fixtures at 720×1280; the scaled limits themselves are an extrapolation, not a measurement.
+- **One dropout definition.** `vdi release` looked for exact zeros longer than 1 ms; `vdi check` for 4 ms below
+  −80 dBFS. Both now use the second, from one function.
+- **`vdi release` counts the first and last shot** when a hard cut bounds them. A fade in or out is not a shot.
+- Checked end to end: `vdi release` with both Whisper models on the real v3 render gives the same 18 results as
+  0.1.0 (13 FAIL, 1 WARN, 4 PASS).
+
 ## 0.1.1 — 2026-12-04
 
 The gates now fail closed. This release fixes defects found by a self-audit and an independent model review

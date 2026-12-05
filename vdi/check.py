@@ -28,8 +28,11 @@ from . import knowledge
 # ── thresholds (from VDI-LESSONS-001 §4 measured table unless noted) ─────────
 LUFS_TARGET, LUFS_TOL = -14.0, 0.5          # L1
 TRUE_PEAK_MAX = -1.5                        # L1
-MIN_SHOT_FRAMES = 12                        # L1
-MAX_BLACK_FRAMES = 1                        # L1
+MIN_SHOT_FRAMES = 12                        # L1, measured at 30 fps
+MAX_BLACK_FRAMES = 1                        # L1, measured at 30 fps
+REF_FPS = 30.0                              # the frame rate every L1 frame count was measured at
+MIN_SHOT_S = MIN_SHOT_FRAMES / REF_FPS      # 0.4 s: the same rule at any frame rate
+REF_SHORT_SIDE = 1080                       # the frame size every L1 pixel limit was measured at (1080×1920)
 TAIL_MIN, TAIL_MAX = 0.58, 0.85             # (0.6–0.8 s ± one 20 ms analysis frame)
 ZERO_RUN_MS = 4.0                           # L1
 ZERO_DBFS = -80.0                           # "digital zero" as it survives a lossy encode: see _dropouts
@@ -62,18 +65,18 @@ CHECKS = [
           f"{LUFS_TARGET} ±{LUFS_TOL} LUFS", ["ffmpeg"], ["bad_loud"]),
     Check("G-TRUEPEAK", "True peak", "ebur128 true peak on the encoded audio", f"≤ {TRUE_PEAK_MAX} dBTP", ["ffmpeg"], ["bad_loud"]),
     Check("G-BLACK", "Black frames / black panels", "full-frame and half-frame (split layout) near-black uniform frames",
-          f"≤ {MAX_BLACK_FRAMES} consecutive frame", ["ffmpeg"], ["bad_black"]),
-    Check("G-SHOT-MIN", "Shortest shot", "shot boundaries from frame differences", f"every shot ≥ {MIN_SHOT_FRAMES} frames", ["ffmpeg"], ["bad_flash", "bad_black"]),
+          f"≤ {MAX_BLACK_FRAMES} consecutive frame at 30 fps (the same time at other rates)", ["ffmpeg"], ["bad_black"]),
+    Check("G-SHOT-MIN", "Shortest shot", "shot boundaries from frame differences", f"every shot ≥ {MIN_SHOT_S:g} s ({MIN_SHOT_FRAMES} frames at 30 fps)", ["ffmpeg"], ["bad_flash", "bad_black"]),
     Check("G-TAIL", "End hold after last word", "last speech (full-band and ≥3.5 kHz envelope) → end of file",
           f"{TAIL_MIN:.2f}–{TAIL_MAX:.2f} s", ["ffmpeg"], ["bad_tail"]),
     Check("G-DIGITAL-ZERO", "Room tone continuity", "runs of digital silence inside the programme (every sample below −80 dBFS)", f"no run ≥ {ZERO_RUN_MS} ms", ["ffmpeg"], ["bad_zero"]),
     Check("G-JOIN-LEVEL", "Level across joins", "speech level and room-tone floor 1 s either side of each cut / supplied join",
           f"speech step < {JOIN_SPEECH_DB} dB; floor step < {JOIN_FLOOR_DB} dB", ["ffmpeg"], ["bad_join"]),
     Check("G-TEXT-EDGE", "Text cropped at frame edge", "OCR word boxes vs left/right edge, persistent ≥ 2 samples",
-          f"≥ {EDGE_MARGIN_PX} px margin", ["ffmpeg", "tesseract"], ["bad_edge"]),
+          f"≥ {EDGE_MARGIN_PX} px margin at 1080 (scaled to the frame's short side)", ["ffmpeg", "tesseract"], ["bad_edge"]),
     Check("G-TEXT-SAFE", "Text in platform UI zone", "OCR word boxes vs keep-clear zone (house, or platform ad zone with --ads)",
           "no persistent text in zone", ["ffmpeg", "tesseract"], ["bad_safe"]),
-    Check("G-TEXT-SIZE", "Readable text size", "tallest word box per OCR line, text held ≥ 1.5 s", f"≥ {MIN_CAP_PX} px on 1080 wide",
+    Check("G-TEXT-SIZE", "Readable text size", "tallest word box per OCR line, text held ≥ 1.5 s", f"≥ {MIN_CAP_PX} px at 1080 (scaled to the frame's short side)",
           ["ffmpeg", "tesseract"], ["bad_small"]),
     Check("G-PII", "Personal data and plan walls", "OCR sweep: emails (incl. masked), API-key patterns, codes, PLAN_REQUIRED, RATE_LIMITED",
           "zero hits", ["ffmpeg", "tesseract"], ["bad_pii"]),
@@ -268,8 +271,17 @@ def _power_mean_db(db: np.ndarray) -> float:
 
 
 # ── video analysis ───────────────────────────────────────────────────────────
-def _cuts(gray: np.ndarray) -> list[int]:
-    """Frame indices where a new shot starts."""
+def _analysis_step(fps: float) -> int:
+    """How many frames make one 30 fps step. The cut detector's rule (1–2 changed frames = a cut, 3 or more =
+    motion) was tuned at 30 fps. At 60 fps every moving shot made from 30 fps material shows change, no change,
+    change, … and each pair read as a cut, so a clean file failed with 2-frame "shots"."""
+    return max(1, int(round(fps / REF_FPS))) if fps else 1
+
+
+def _cuts(gray: np.ndarray, step: int = 1, phase: int = 0) -> list[int]:
+    """Frame indices where a new shot starts. With step > 1, every step-th frame from `phase` is compared."""
+    if step > 1:
+        return [phase + c * step for c in _cuts(gray[phase::step])]
     if len(gray) < 2:
         return []
     g = gray.astype(np.int16)
@@ -295,6 +307,24 @@ def _cuts(gray: np.ndarray) -> list[int]:
             cuts.extend(k + 1 for k in range(i, j))
         i = j
     return cuts
+
+
+def _short_shots(gray: np.ndarray, fps: float, cuts: list[int]) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """(all shots from the main pass, shots shorter than MIN_SHOT_S) as (start frame, frames).
+
+    Above 30 fps the detector looks at every step-th frame. A flash shorter than one step can sit entirely between
+    the frames one pass looks at, so each offset is checked and a short shot found by any of them counts once."""
+    step = _analysis_step(fps)
+    bounds = [0] + cuts + [len(gray)]
+    shots = [(bounds[i], bounds[i + 1] - bounds[i]) for i in range(len(bounds) - 1)]
+    short: list[tuple[int, int]] = []
+    for ph in range(step):
+        b = bounds if ph == 0 else [0] + _cuts(gray, step, ph) + [len(gray)]
+        for i in range(len(b) - 1):
+            s0, n = b[i], b[i + 1] - b[i]
+            if n / fps < MIN_SHOT_S - 1e-6 and not any(abs(s0 - s1) <= step for s1, _ in short):
+                short.append((s0, n))
+    return shots, sorted(short)
 
 
 def _black_runs(gray: np.ndarray) -> list[tuple[int, int, str]]:
@@ -519,7 +549,7 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     cuts: list[int] = []
     if {"G-BLACK", "G-SHOT-MIN", "G-JOIN-LEVEL", "G-FACE-MATCH"} & want and v:
         gray = _gray_frames(path)
-        cuts = _cuts(gray)
+        cuts = _cuts(gray, _analysis_step(fps))
 
     if audio_ids and not a:
         for cid in sorted(audio_ids):
@@ -586,18 +616,21 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     # video structure
     if "G-BLACK" in want and gray is not None:
         f = []
+        max_black = max(MAX_BLACK_FRAMES, int(round(MAX_BLACK_FRAMES * fps / REF_FPS)))  # one 30 fps frame of time
         for s, n, where in _black_runs(gray):
             if s / fps > duration - 1.0:
                 continue  # final fade
-            if n > MAX_BLACK_FRAMES:
+            if n > max_black:
                 f.append({"t": round(s / fps, 3), "detail": f"{n} frames black ({where})"})
-        results.append(_res("G-BLACK", "FAIL" if f else "PASS", len(f), f"≤ {MAX_BLACK_FRAMES} frame", f))
+        results.append(_res("G-BLACK", "FAIL" if f else "PASS", len(f),
+                            f"≤ {max_black} frame{'s' if max_black > 1 else ''} at {fps:g} fps", f))
     if "G-SHOT-MIN" in want and gray is not None:
-        bounds = [0] + cuts + [len(gray)]
-        shots = [(bounds[i], bounds[i + 1] - bounds[i]) for i in range(len(bounds) - 1)]
-        f = [{"t": round(s / fps, 3), "detail": f"{n}-frame shot"} for s, n in shots if n < MIN_SHOT_FRAMES]
-        results.append(_res("G-SHOT-MIN", "FAIL" if f else "PASS", {"shots": len(shots), "shortest_frames": min(n for _, n in shots)},
-                            f"≥ {MIN_SHOT_FRAMES} frames", f))
+        shots, short = _short_shots(gray, fps, cuts)
+        f = [{"t": round(s / fps, 3), "detail": f"{n}-frame shot ({n / fps:.2f} s)"} for s, n in short]
+        shortest = min([n for _, n in shots] + [n for _, n in short])
+        results.append(_res("G-SHOT-MIN", "FAIL" if f else "PASS",
+                            {"shots": len(shots), "shortest_frames": shortest, "shortest_s": round(shortest / fps, 3)},
+                            f"≥ {MIN_SHOT_S:g} s ({int(np.ceil(MIN_SHOT_S * fps - 1e-6))} frames at {fps:g} fps)", f))
 
     # face colour across cuts
     if "G-FACE-MATCH" in want and gray is not None:
@@ -715,8 +748,13 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
     out = []
     zone = knowledge.caption_zone(platform, ads)
     edge_hits, safe_hits, size_hits, pii = [], [], [], []
+    k = min(frames[0]["w"], frames[0]["h"]) / REF_SHORT_SIDE if frames else 1.0
+    scaled = None if abs(k - 1) < 0.01 else (f"limits scaled ×{k:.2f} from the 1080-wide frame they were measured on; "
+                                             "not yet proven at this frame size")
     for fr in frames:
         W, H = fr["w"], fr["h"]
+        k = min(W, H) / REF_SHORT_SIDE          # pixel limits were measured on a 1080-wide vertical frame
+        edge, min_cap = EDGE_MARGIN_PX * k, MIN_CAP_PX * k
         lines: dict = {}
         text = " ".join(w["text"] for w in sorted(fr["words"], key=lambda w: (w["box"][1] // 20, w["box"][0])))
         found = [(name, m.group(0)) for name, rx in PII_PATTERNS for m in rx.finditer(text)]
@@ -730,9 +768,9 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
                 continue  # low-confidence words feed the PII sweep only
             x, y, bw, bh = w["box"]
             lines.setdefault(w["line"], []).append(w)
-            if x < EDGE_MARGIN_PX or x + bw > W - EDGE_MARGIN_PX:
-                side = "left" if x < EDGE_MARGIN_PX else "right"
-                edge_hits.append((fr["i"], f"{side}:{y // 40}", {"t": fr["t"], "text": _clean(w["text"], secrets), "box": w["box"]}))
+            if x < edge or x + bw > W - edge:
+                side = "left" if x < edge else "right"
+                edge_hits.append((fr["i"], f"{side}:{int(y // (40 * k))}", {"t": fr["t"], "text": _clean(w["text"], secrets), "box": w["box"]}))
             cx, cy = x + bw / 2, y + bh / 2
             # zone check only on text-like words: OCR finds 1–2 letter "words" in faces and textures
             if len(re.sub(r"[^A-Za-z0-9]", "", w["text"])) < 3 or w["conf"] < 70:
@@ -743,19 +781,19 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
             if x < zone["left"] * W: zones.append("left")
             if x + bw > (1 - zone["right"]) * W: zones.append("right")
             for zname in zones:
-                safe_hits.append((fr["i"], f"{zname}:{int(cy // 60)}:{int(cx // 120)}", {"t": fr["t"], "text": _clean(w["text"], secrets), "zone": zname, "box": w["box"]}))
+                safe_hits.append((fr["i"], f"{zname}:{int(cy // (60 * k))}:{int(cx // (120 * k))}", {"t": fr["t"], "text": _clean(w["text"], secrets), "zone": zname, "box": w["box"]}))
         for key, ws in lines.items():
             ws = [w for w in ws if len(re.sub(r"\W", "", w["text"])) >= 3]
             if len(ws) < 2:
                 continue
             tallest = max(w["box"][3] for w in ws)
-            if tallest < MIN_CAP_PX:
+            if tallest < min_cap:
                 y = min(w["box"][1] for w in ws)
-                size_hits.append((fr["i"], f"{y // 30}", {"t": fr["t"], "text": _clean(" ".join(w["text"] for w in ws), secrets)[:80], "height_px": tallest}))
+                size_hits.append((fr["i"], f"{int(y // (30 * k))}", {"t": fr["t"], "text": _clean(" ".join(w["text"] for w in ws), secrets)[:80], "height_px": tallest}))
     if "G-TEXT-EDGE" in ids:
         p = _persistent(edge_hits, 2)
         f = [{"t": h["t"], "detail": f"text at {h['key'].split(':')[0]} edge: {h['text']!r} box={h['box']} ({h['samples']} samples)"} for h in p]
-        out.append(_res("G-TEXT-EDGE", "FAIL" if f else "PASS", len(f), f"≥ {EDGE_MARGIN_PX} px", f[:20]))
+        out.append(_res("G-TEXT-EDGE", "FAIL" if f else "PASS", len(f), f"≥ {EDGE_MARGIN_PX * k:.0f} px", f[:20], note=scaled))
     if "G-TEXT-SAFE" in ids:
         p = _persistent(safe_hits, 2)
         f = [{"t": h["t"], "detail": f"text in {h['zone']} UI zone: {h['text']!r} ({h['samples']} samples)"} for h in p]
@@ -764,7 +802,7 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
         need = max(int(round(1.5 * fps)), 2)
         p = _persistent(size_hits, need)
         f = [{"t": h["t"], "detail": f"{h['height_px']} px text held {h['samples'] / fps:.1f} s: {h['text']!r}"} for h in p]
-        out.append(_res("G-TEXT-SIZE", "FAIL" if f else "PASS", len(f), f"≥ {MIN_CAP_PX} px", f[:20]))
+        out.append(_res("G-TEXT-SIZE", "FAIL" if f else "PASS", len(f), f"≥ {MIN_CAP_PX * k:.0f} px", f[:20], note=scaled))
     if "G-PII" in ids:
         seen, f = set(), []
         for h in pii:
