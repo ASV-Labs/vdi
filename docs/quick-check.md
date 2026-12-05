@@ -26,7 +26,7 @@ vdi log-lesson --what … --rule … --check … --source …
 
 **Verdicts.** `FAIL` (exit 1): at least one check failed. `INCOMPLETE` (exit 2): no check failed, but at least one
 could not run, for example the four OCR checks when tesseract is missing, or video checks on a file with no video
-stream. It is not a pass; `--allow-partial` makes it exit 0 while the verdict still reads INCOMPLETE.
+stream. It is not a pass; `--allow-partial` makes it exit 0 while the verdict still reads INCOMPLETE. A check you ask for by name with `--only` and that does not run (no transcript, no speech, no cuts, no faces) also gives INCOMPLETE.
 `PASS-AUTOMATED` (exit 0): every check that could run passed. A check with nothing to measure, or one you did not
 ask for (`G-SCRIPT-DIFF` without `--transcript` and `--script`), shows `NOT_RUN` and is listed in the verdict line.
 An unknown id in `--only` is an error, not an empty pass.

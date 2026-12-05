@@ -74,6 +74,7 @@ def log_lesson(what_happened: str, rule: str, check: str, source: str, author: s
     entry = (f"\n### {stamp} — {author}\n- **What happened:** {what_happened.strip()}\n"
              f"- **Rule:** {rule.strip()}\n- **Check:** {check.strip()}\n- **Source:** {source.strip()}\n")
     inbox = lessons_inbox()
+    inbox.parent.mkdir(parents=True, exist_ok=True)
     new = not inbox.exists()
     with open(inbox, "a", encoding="utf-8") as fh:
         if new:

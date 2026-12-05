@@ -35,12 +35,37 @@ The gates now fail closed. This release fixes defects found by a self-audit and 
 - Running the guidance checks rewrote two tracked files. They are written only with `--write`.
 - `vdi check` printed the emails and keys it found into its report, `--out` file and MCP reply. Findings are now
   masked (`email: [redacted, 21 chars]`).
-- `vdi release`: the email pattern knew only 8 domain endings; it now matches any ending except file types.
+- `vdi release`: the email pattern knew only 8 domain endings; it now matches any ending.
 - `vdi release`: a manifest `id` containing `../` wrote the report outside `--out`.
 - `vdi release`: the face-detection model was fetched from a moving branch with no check. It is now pinned to
   one commit and verified against its SHA-256; a failed download is reported instead of read as "no faces".
 - `vdi check`, `vdi platform` and `vdi_brief` accept the same platform names (`shorts`, `youtube-shorts`,
   `YouTube Shorts`, `reels`, `instagram-reels`, ...). TikTok's length limit no longer cites an Instagram article.
+
+### Fixed after a second independent review of this release
+
+The first version of these fixes was reviewed by a second model before merging. It confirmed 7 fixes, could not
+see 3 (its reader cut `release.py` short), and found these gaps, now closed:
+
+- `vdi check --only <id>` still exited 0 when the one check asked for did not run (no transcript, no speech, no
+  cuts, no faces). A check asked for by name that does not run now gives INCOMPLETE; so does a run where nothing
+  at all was measured.
+- `G-FORMAT` passed `.mov` and `.3gp` files: ffprobe reports them under the same name as MP4. It now reads the
+  file's brand. It also fails surround audio and an unreadable AAC profile. Mono is accepted, with a note where
+  the platform's upload spec asks for stereo.
+- The text-edge, UI-zone and text-size findings quoted the on-screen text, so an email or key that sat near an
+  edge was printed unmasked next to its masked PII finding. Those quotes are now masked too.
+- `vdi release` kept the old script rule: one accepted deviation excused the same words anywhere. Both gates now
+  share one rule: an accepted deviation excuses one place; a second place needs a second entry.
+- The release gate's email pattern skipped addresses ending in `.py`, `.md` or `.mov` (real country endings). Only
+  retina asset names (`logo@2x.png`) are skipped now.
+- Face model: the file was re-hashed for every frame, two runs could share one partial download, and one failed
+  download blocked every later run in the same process.
+- `vdi log-lesson` from an installed package wrote to the working directory, which fails when an MCP client
+  starts the server from `/`. It now writes to `~/.local/share/vdi/lessons-inbox.md` (or `$VDI_LESSONS_INBOX`).
+- `vdi release`: zero comparable word endings with sources declared now blocks.
+- The tesseract warning is printed only when an OCR check was asked for.
+- CI now runs the release gate on a generated clip with the speech and OCR stages skipped.
 
 ### Documentation
 
@@ -52,7 +77,7 @@ The gates now fail closed. This release fixes defects found by a self-audit and 
 
 - The two gates still use separate thresholds and separate measurement code.
 - A clean 60 fps file can fail `G-SHOT-MIN`; pixel limits are not scaled to frame width.
-- `vdi release` accepts only 1080×1920, 30 fps, 15–60 s, and its checks do not run in CI.
+- `vdi release` accepts only 1080×1920, 30 fps, 15–60 s. Its speech and OCR checks do not run in CI.
 - Caption logic gaps; the release gate's shot check skips the first and last shot.
 
 ## 0.1.0 — 2026-11-23

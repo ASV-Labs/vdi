@@ -183,16 +183,19 @@ def _sha256(path):
 
 def face_detector(w, h):
     import cv2
+    if (w, h) in _det: return _det[(w, h)]
     if _DETECTOR_ERRORS: raise RuntimeError(_DETECTOR_ERRORS[0])   # do not retry a failed download on every frame
     if not (os.path.exists(YUNET) and _sha256(YUNET) == YUNET_SHA256):
         import urllib.request
-        os.makedirs(os.path.dirname(YUNET), exist_ok=True); part = YUNET + ".part"
-        with urllib.request.urlopen(YUNET_URL, timeout=60) as r, open(part, "wb") as f: f.write(r.read())
-        if _sha256(part) != YUNET_SHA256:
-            os.remove(part); raise RuntimeError("the face-detection model download did not match its SHA-256")
-        os.replace(part, YUNET)
-    if (w, h) not in _det:
-        _det[(w, h)] = cv2.FaceDetectorYN.create(YUNET, "", (w, h), 0.85)
+        os.makedirs(os.path.dirname(YUNET), exist_ok=True); part = f"{YUNET}.{os.getpid()}.part"   # one per process
+        try:
+            with urllib.request.urlopen(YUNET_URL, timeout=60) as r, open(part, "wb") as f: f.write(r.read())
+            if _sha256(part) != YUNET_SHA256:
+                raise RuntimeError("the face-detection model download did not match its SHA-256")
+            os.replace(part, YUNET)
+        finally:
+            if os.path.exists(part): os.remove(part)
+    _det[(w, h)] = cv2.FaceDetectorYN.create(YUNET, "", (w, h), 0.85)
     return _det[(w, h)]
 
 def skin_stats(frame):
@@ -220,6 +223,7 @@ def skin_stats(frame):
 def check_faces(frames, fps, boundaries):
     """Skin colour either side of every picture change and audio join. dE (CIE76) of mean skin Lab."""
     T = TH["face"]; N = len(frames); out, fails = [], []
+    _DETECTOR_ERRORS.clear()   # one transient failure must not poison later runs in the same process
     for t in sorted(set(round(b, 2) for b in boundaries)):
         i = int(round(t * fps))
         A = [skin_stats(frames[k]) for k in (i - 7, i - 5, i - 3) if 0 <= k < N]
@@ -371,7 +375,9 @@ def check_word_endings(final, sources, segs, labels, dur):
             (fails if pause else warns).append(msg if pause else msg + "; the source does not pause right after, so this may be a deliberate mid-phrase cut")
     if not rows:
         return not_run("word endings against the source envelopes (full band and >= 3.5 kHz)",
-                       "0 segment ends could be compared with the source audio", catches="cut word endings"), rows
+                       f"0 of {len(segs)} segment end(s) could be compared with the source audio" if segs
+                       else "no segment was aligned to a source, so there is no word ending to compare",
+                       blocking=bool(segs), catches="cut word endings"), rows
     st = "FAIL" if fails else ("WARN" if warns else "PASS")
     return result("word endings against the source envelopes (full band and >= 3.5 kHz)", st,
                   f"{len(rows)} segment ends compared; {len(fails)} lost tails before a pause",
@@ -759,9 +765,10 @@ def check_runs(beats, ocr):
     return result("run ids and source labels (one claim = one run, or a visible label)", "FAIL" if fails else "PASS",
                   f"{checked} checks", fails or None, "mixed runs presented as one")
 
-# Any domain ending counts as an email, except endings that are file types ("logo@2x.png" is not an address).
-_NOT_TLD = r"(?!(?:png|jpe?g|gif|svg|webp|css|js|tsx?|jsx|py|json|md|mp4|mov|wav)\b)"
-PII = [("email", re.compile(r"[A-Za-z0-9._%+\-\u2022*\u00b7]+\s?@\s?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\." + _NOT_TLD + r"[A-Za-z]{2,24}\b", re.I)),
+# Any domain ending counts as an email. The one exception is a retina asset name ("logo@2x.png"): no address has a
+# domain that starts "2x." A file-like ending (.py, .md) is a real country domain too, so it is not excluded: a
+# false alarm on "notes@draft.md" costs a look, a missed address costs a leak.
+PII = [("email", re.compile(r"[A-Za-z0-9._%+\-\u2022*\u00b7]+\s?@\s?(?!\dx\.)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}\b", re.I)),
        ("token", re.compile(r"\b(sk-[A-Za-z0-9]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_\w{10,}|xox[abpr]-[\w-]{10,}|AKIA[0-9A-Z]{12,}|eyJ[\w-]{10,}\.[\w-]{10,})")),
        ("secret assignment", re.compile(r"(api[_-]?key|secret|access[_-]?token|bearer)\s*[:=]\s*\S{8,}", re.I)),
        ("PLAN_REQUIRED", re.compile(r"plan[_ ]?required", re.I)),
@@ -789,19 +796,19 @@ def check_pii(ocr):
 
 def check_script(agreed, disagree, manifest):
     """Diff what both models heard against the intended script. Every difference must be owner-accepted."""
-    expected = " ".join(words_of(manifest["script_text"]))
-    for d in manifest.get("accepted_deviations", []):          # owner accepted: expect the spoken form
-        sc, sp_ = " ".join(words_of(d.get("script", ""))), " ".join(words_of(d["spoken"]))
-        if sc and f" {sc} " in f" {expected} ": expected = f" {expected} ".replace(f" {sc} ", f" {sp_} ", 1).strip()
-    script = expected.split(); heard = [a["w"] for a in agreed]
-    acc = [(" ".join(words_of(d.get("script", ""))), " ".join(words_of(d["spoken"]))) for d in manifest.get("accepted_deviations", [])]
+    from .check import accepted_here
+    script = words_of(manifest["script_text"]); heard = [a["w"] for a in agreed]
+    # (spoken words, script words) the owner accepted. Each entry excuses one place, the first it matches: the same
+    # words changing somewhere else need their own entry.
+    acc = [(words_of(d["spoken"]), words_of(d.get("script", ""))) for d in manifest.get("accepted_deviations", [])]
+    used = {}
     proper = set(w for p in manifest.get("proper_nouns", []) for w in words_of(p))
     devs, ear = [], []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, script, heard, autojunk=False).get_opcodes():
         if tag == "equal": continue
         s = " ".join(script[i1:i2]); h = " ".join(heard[j1:j2])
         t = agreed[j1]["t0"] if j1 < len(agreed) else (agreed[-1]["t1"] if agreed else 0)
-        if any({s, h} <= {a_s, a_h} or (s and h and s in (a_s, a_h) and h in (a_s, a_h)) for a_s, a_h in acc): continue
+        if accepted_here(script, heard, i1, i2, j1, j2, acc, used): continue
         t = agreed[j1 - 1]["t1"] if j1 > 0 else t
         t1_ = agreed[j2]["t0"] if j2 < len(agreed) else t + 2
         heard_by = [f"small.en '{d['small']}' / medium.en '{d['medium']}'" for d in disagree if t - 0.6 <= d["t"] <= t1_ + 0.3]
@@ -864,6 +871,17 @@ def validate_manifest(man):
     return probs
 
 
+def report_id(manifest_id, video):
+    """The id names the report files, so it must not carry a path: "../x" would write outside --out."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(str(manifest_id or ""))).strip(".") or os.path.basename(video)
+
+
+def verdict_of(checks):
+    """FAIL if anything failed; INCOMPLETE if a check that should have run did not; PASS only when neither."""
+    blocked = [c["check"] for c in checks if c["status"] == "NOT_RUN" and c.get("blocking")]
+    return ("FAIL" if any(c["status"] == "FAIL" for c in checks) else ("INCOMPLETE" if blocked else "PASS")), blocked
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="vdi release", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("video"); ap.add_argument("manifest_pos", nargs="?", metavar="MANIFEST", help=argparse.SUPPRESS)
@@ -894,8 +912,7 @@ def main(argv=None):
         print("vdi release: the manifest does not match vdi/release_data/manifest.schema.json, so nothing was checked:", file=sys.stderr)
         for pr in problems[:20]: print(f"  - {pr}", file=sys.stderr)
         return 2
-    # the id names the report files, so it must not carry a path ("../x" would write outside --out)
-    vid = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(str(man.get("id") or ""))).strip(".") or os.path.basename(a.video)
+    vid = report_id(man.get("id"), a.video)
     cache = a.cache or os.path.join(os.path.expanduser("~/.cache/vdi-gate"), file_hash(a.video)); os.makedirs(cache, exist_ok=True)
     os.makedirs(a.out, exist_ok=True)
     log = lambda m: print(f"[{time.time() - t_start:6.1f}s] {m}", file=sys.stderr, flush=True)
@@ -945,8 +962,7 @@ def main(argv=None):
         ec, ev_rows = check_evidence(beats, ocr, size, evs); checks.append(ec)
         checks.append(check_runs(beats, ocr)); checks.append(check_pii(ocr)); log("OCR checks")
     # FAIL beats everything. A check that could not run (blocking NOT_RUN) is never a pass: the run is INCOMPLETE.
-    blocked = [c["check"] for c in checks if c["status"] == "NOT_RUN" and c.get("blocking")]
-    verdict = "FAIL" if any(c["status"] == "FAIL" for c in checks) else ("INCOMPLETE" if blocked else "PASS")
+    verdict, blocked = verdict_of(checks)
     rep = dict(id=vid, file=a.video, manifest=a.manifest, gate_version=SPEC["version"], verdict=verdict,
                ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), runtime_s=time.time() - t_start,
                counts=dict(fail=sum(c["status"] == "FAIL" for c in checks), warn=sum(c["status"] == "WARN" for c in checks), passed=sum(c["status"] == "PASS" for c in checks),

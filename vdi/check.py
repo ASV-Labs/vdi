@@ -321,6 +321,19 @@ def _mask(kind: str, text: str) -> str:
     return f"[redacted, {len(text)} chars]"
 
 
+def _clean(text: str, secrets: list[str]) -> str:
+    """Text quoted in a layout finding (edge, UI zone, size) can be the same email or key the PII sweep found.
+    Mask anything a PII pattern matches, and any word that is part of a match found in the same frame."""
+    for name, rx in PII_PATTERNS:
+        if name != "plan wall":
+            text = rx.sub(lambda m: _mask(name, m.group(0)), text)
+    for sec in secrets:
+        for tok in sec.split():
+            if len(tok) >= 3 and tok in text:
+                text = text.replace(tok, f"[redacted, {len(tok)} chars]")
+    return text
+
+
 PII_PATTERNS = [
     ("email", re.compile(r"[A-Za-z0-9._%+•*-]+@[A-Za-z0-9-]{2,}\.(?:\s?[A-Za-z]{2,})?")),  # OCR often splits "x@y." + "com"
     ("masked email", re.compile(r"\w?[•*·●]{2,}\w*@\w+")),
@@ -449,11 +462,17 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
                 f.append({"t": None, "detail": f"audio codec {a.get('codec_name')}, expected aac"})
             if int(a.get("sample_rate", 0)) != 48000:
                 f.append({"t": None, "detail": f"audio {a.get('sample_rate')} Hz, expected 48000"})
-            if a.get("codec_name") == "aac" and a.get("profile") not in (None, "LC"):
-                f.append({"t": None, "detail": f"AAC profile {a.get('profile')}, expected LC"})
+            if a.get("codec_name") == "aac" and a.get("profile") != "LC":
+                f.append({"t": None, "detail": f"AAC profile {a.get('profile') or 'unreadable'}, expected LC"})
+            if a.get("channels") not in (1, 2):
+                f.append({"t": None, "detail": f"{a.get('channels')} audio channels, expected mono or stereo"})
         container = info["format"].get("format_name", "")
+        # ffprobe reports the same format_name for .mp4, .mov and .3gp; the file's own brand tells them apart
+        brand = (info["format"].get("tags", {}).get("major_brand") or "").strip().lower()
         if "mp4" not in container.split(","):
             f.append({"t": None, "detail": f"container {container or 'unknown'}, expected MP4"})
+        elif brand == "qt" or brand.startswith("3g"):
+            f.append({"t": None, "detail": f"container brand '{brand}' (QuickTime/3GPP), expected MP4"})
         else:
             moov = _moov_first(path)
             if moov is False:
@@ -463,8 +482,11 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
         measured = {"width": v and v["width"], "height": v and v["height"], "vcodec": v and v.get("codec_name"),
                     "pix_fmt": v and v.get("pix_fmt"), "fps": round(fps, 3), "acodec": a and a.get("codec_name"),
                     "sample_rate": a and a.get("sample_rate"), "channels": a and a.get("channels"),
-                    "aac_profile": a and a.get("profile"), "container": container}
-        results.append(_res("G-FORMAT", "FAIL" if f else "PASS", measured, f"{exp_w}×{exp_h} h264 yuv420p aac-lc 48k mp4 faststart", f))
+                    "aac_profile": a and a.get("profile"), "container": container, "brand": brand or None}
+        stereo_note = ("mono audio: the platform's upload spec asks for stereo; not failed, mono uploads are accepted"
+                       if a and a.get("channels") == 1 and "stereo" in str((spec.get("encoding") or {}).get("audio", "")) else None)
+        results.append(_res("G-FORMAT", "FAIL" if f else "PASS", measured,
+                            f"{exp_w}×{exp_h} h264 yuv420p aac-lc 48k mono/stereo mp4 faststart", f, note=stereo_note))
 
     # G-DURATION
     if "G-DURATION" in want:
@@ -586,6 +608,12 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     results.sort(key=lambda r: order.get(r["id"], 99))
     failed = [r["id"] for r in results if r["status"] == "FAIL"]
     not_run = [r["id"] for r in results if r["status"] == "NOT_RUN"]
+    if only:   # a check you asked for by name and that did not run is not a pass, whatever the reason
+        for r in results:
+            r["blocking"] = r["status"] == "NOT_RUN"
+    elif not any(r["status"] != "NOT_RUN" for r in results):
+        for r in results:
+            r["blocking"] = True   # nothing at all was measured
     blocked = [r["id"] for r in results if r["status"] == "NOT_RUN" and r["blocking"]]
     warned = [r["id"] for r in results if r["status"] == "WARN"]
     manual = [{"id": k, "rule": v} for k, v in OPEN_ITEMS]
@@ -671,6 +699,11 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
     for fr in frames:
         W, H = fr["w"], fr["h"]
         lines: dict = {}
+        text = " ".join(w["text"] for w in sorted(fr["words"], key=lambda w: (w["box"][1] // 20, w["box"][0])))
+        found = [(name, m.group(0)) for name, rx in PII_PATTERNS for m in rx.finditer(text)]
+        secrets = [m for name, m in found if name != "plan wall"]
+        for name, m in found:
+            pii.append({"t": fr["t"], "detail": f"{name}: {_mask(name, m)}"})
         for w in fr["words"]:
             if w["conf"] < OCR_CONF:
                 continue  # low-confidence words feed the PII sweep only
@@ -678,7 +711,7 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
             lines.setdefault(w["line"], []).append(w)
             if x < EDGE_MARGIN_PX or x + bw > W - EDGE_MARGIN_PX:
                 side = "left" if x < EDGE_MARGIN_PX else "right"
-                edge_hits.append((fr["i"], f"{side}:{y // 40}", {"t": fr["t"], "text": w["text"], "box": w["box"]}))
+                edge_hits.append((fr["i"], f"{side}:{y // 40}", {"t": fr["t"], "text": _clean(w["text"], secrets), "box": w["box"]}))
             cx, cy = x + bw / 2, y + bh / 2
             # zone check only on text-like words: OCR finds 1–2 letter "words" in faces and textures
             if len(re.sub(r"[^A-Za-z0-9]", "", w["text"])) < 3 or w["conf"] < 70:
@@ -689,7 +722,7 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
             if x < zone["left"] * W: zones.append("left")
             if x + bw > (1 - zone["right"]) * W: zones.append("right")
             for zname in zones:
-                safe_hits.append((fr["i"], f"{zname}:{int(cy // 60)}:{int(cx // 120)}", {"t": fr["t"], "text": w["text"], "zone": zname, "box": w["box"]}))
+                safe_hits.append((fr["i"], f"{zname}:{int(cy // 60)}:{int(cx // 120)}", {"t": fr["t"], "text": _clean(w["text"], secrets), "zone": zname, "box": w["box"]}))
         for key, ws in lines.items():
             ws = [w for w in ws if len(re.sub(r"\W", "", w["text"])) >= 3]
             if len(ws) < 2:
@@ -697,11 +730,7 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
             tallest = max(w["box"][3] for w in ws)
             if tallest < MIN_CAP_PX:
                 y = min(w["box"][1] for w in ws)
-                size_hits.append((fr["i"], f"{y // 30}", {"t": fr["t"], "text": " ".join(w["text"] for w in ws)[:80], "height_px": tallest}))
-        text = " ".join(w["text"] for w in sorted(fr["words"], key=lambda w: (w["box"][1] // 20, w["box"][0])))
-        for name, rx in PII_PATTERNS:
-            for m in rx.finditer(text):
-                pii.append({"t": fr["t"], "detail": f"{name}: {_mask(name, m.group(0))}"})
+                size_hits.append((fr["i"], f"{y // 30}", {"t": fr["t"], "text": _clean(" ".join(w["text"] for w in ws), secrets)[:80], "height_px": tallest}))
     if "G-TEXT-EDGE" in ids:
         p = _persistent(edge_hits, 2)
         f = [{"t": h["t"], "detail": f"text at {h['key'].split(':')[0]} edge: {h['text']!r} box={h['box']} ({h['samples']} samples)"} for h in p]
@@ -731,6 +760,33 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9']+", text.lower().replace("’", "'"))
 
 
+def _covers(tokens: list[str], phrase: list[str], lo: int, hi: int) -> int | None:
+    """Where `phrase` sits in `tokens` if it covers the span [lo, hi), else None. An empty phrase only matches an
+    empty span (and sits at lo)."""
+    n = len(phrase)
+    if n == 0:
+        return lo if lo == hi else None
+    for i in range(max(0, lo - n), min(len(tokens) - n, hi) + 1):
+        if tokens[i:i + n] == phrase and i <= lo and i + n >= hi:
+            return i
+    return None
+
+
+def accepted_here(scripted: list[str], said: list[str], a0: int, a1: int, b0: int, b1: int,
+                  pairs: list[tuple[list[str], list[str]]], used: dict) -> bool:
+    """Is the difference scripted[a0:a1] → said[b0:b1] one the owner accepted, at this place?
+
+    `pairs` is [(said phrase, scripted phrase)] as word lists. An accepted deviation excuses one place: the first
+    place it matches. The same words changing somewhere else need their own entry. (`used` remembers the place.)"""
+    for k, (sp, cp) in enumerate(pairs):
+        i, j = _covers(said, sp, b0, b1), _covers(scripted, cp, a0, a1)
+        if i is None or j is None or (k in used and used[k] != (i, j)):
+            continue
+        used[k] = (i, j)
+        return True
+    return False
+
+
 def _script_diff(transcript: str | None, script: str | None, accepted: str | None) -> dict:
     if not transcript or not script:
         return _res("G-SCRIPT-DIFF", "NOT_RUN", note="needs --transcript (from two agreeing ASR models) and --script")
@@ -748,26 +804,15 @@ def _script_diff(transcript: str | None, script: str | None, accepted: str | Non
                 said_p, _, script_p = line.partition("=>")
                 pairs.append((" ".join(_words(said_p)), " ".join(_words(script_p))))
 
-    def covers(tokens: list[str], phrase: list[str], lo: int, hi: int) -> bool:
-        """True when `phrase` occurs in `tokens` over the span [lo, hi) (or touching the point lo when the span
-        is empty). An empty phrase only matches an empty span. This ties an accepted deviation to its place in
-        the script, so accepting one change cannot excuse the same words changing somewhere else."""
-        n = len(phrase)
-        if n == 0:
-            return lo == hi
-        for i in range(max(0, lo - n), min(len(tokens) - n, hi) + 1):
-            if tokens[i:i + n] == phrase and i <= lo and i + n >= hi:
-                return True
-        return False
-
-    f, acc = [], []
+    f, acc, used = [], [], {}
+    pairs = [(sp.split(), cp.split()) for sp, cp in pairs]
     sm = difflib.SequenceMatcher(a=scripted, b=said, autojunk=False)
     for op, a0, a1, b0, b1 in sm.get_opcodes():
         if op == "equal":
             continue
         s_txt, w_txt = " ".join(scripted[a0:a1]), " ".join(said[b0:b1])
         item = {"t": None, "detail": f"{op}: scripted '{s_txt}' → said '{w_txt}'"}
-        ok = any(covers(said, sp.split(), b0, b1) and covers(scripted, cp.split(), a0, a1) for sp, cp in pairs)
+        ok = accepted_here(scripted, said, a0, a1, b0, b1, pairs, used)
         (acc if ok else f).append(item)
     return _res("G-SCRIPT-DIFF", "FAIL" if f else "PASS", {"deviations": len(f) + len(acc), "accepted": len(acc)},
                 "0 unaccepted deviations", f[:40], note=f"{len(acc)} owner-accepted deviation(s)" if acc else None)

@@ -30,7 +30,11 @@ def corpus_dir() -> Path:
 
 def lessons_inbox() -> Path:
     """Where `vdi log-lesson` writes. In a clone this is the corpus itself; an installed package is read-only for
-    this purpose, so lessons go to ./vdi-lessons-inbox.md in the working directory instead."""
+    this purpose, and MCP clients start servers from / or ~, so lessons go to the user's data folder
+    ($VDI_LESSONS_INBOX, else $XDG_DATA_HOME/vdi/lessons-inbox.md, else ~/.local/share/vdi/lessons-inbox.md)."""
+    if os.environ.get("VDI_LESSONS_INBOX"):
+        return Path(os.environ["VDI_LESSONS_INBOX"]).expanduser()
     if IN_CLONE or os.environ.get("VDI_CORPUS_DIR"):
         return corpus_dir() / "lessons" / "LESSONS-INBOX.md"
-    return Path.cwd() / "vdi-lessons-inbox.md"
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "vdi" / "lessons-inbox.md"
