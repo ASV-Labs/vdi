@@ -3,6 +3,7 @@ check it was built to break. Run: python3 -m vdi selftest   (exit 0 = quick gate
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -65,6 +66,38 @@ def main(keep: bool = False) -> int:
     expect("same ad-libs owner-accepted → G-SCRIPT-DIFF PASS", r["checks"][0]["status"] == "PASS", str(r["checks"][0]))
     r = gate.run(str(fx["good"]), only=["G-SCRIPT-DIFF"])
     expect("no transcript → G-SCRIPT-DIFF NOT_RUN (never PASS)", r["checks"][0]["status"] == "NOT_RUN")
+    (out / "accepted_elsewhere.txt").write_text("checks all claims => checks every claim\n", encoding="utf-8")
+    r = gate.run(str(fx["good"]), only=["G-SCRIPT-DIFF"], transcript=str(out / "transcript_bad.txt"),
+                 script=str(out / "script.txt"), accepted=str(out / "accepted_elsewhere.txt"))
+    expect("accepted deviation elsewhere in the script does not excuse these → G-SCRIPT-DIFF FAIL",
+           r["checks"][0]["status"] == "FAIL", str(r["checks"][0]["measured"]))
+
+    print("fail closed — a check that cannot run is never a pass:")
+    try:
+        gate.run(str(fx["good"]), only=["G-NOPE"])
+        expect("unknown --only id is rejected", False, "ran without error")
+    except ValueError:
+        expect("unknown --only id is rejected", True)
+    real_which = shutil.which
+    shutil.which = lambda name, *a, **k: None if name == "tesseract" else real_which(name, *a, **k)
+    try:
+        r = gate.run(str(fx["bad_pii"]), only=["G-PII", "G-TEXT-EDGE"])
+    finally:
+        shutil.which = real_which
+    expect("tesseract missing → verdict INCOMPLETE, G-PII blocked", r["verdict"] == "INCOMPLETE" and "G-PII" in r["blocked"],
+           f"verdict={r['verdict']} blocked={r.get('blocked')}")
+    audio_only, mkv = out / "audio_only.m4a", out / "good.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(fx["good"]), "-vn", "-c:a", "copy", str(audio_only)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(fx["good"]), "-c", "copy", str(mkv)], check=True)
+    r = gate.run(str(audio_only), only=["G-PII", "G-BLACK"])
+    expect("no video stream → requested video checks NOT_RUN, verdict INCOMPLETE",
+           r["verdict"] == "INCOMPLETE" and {c["id"] for c in r["checks"]} == {"G-PII", "G-BLACK"}, f"{r['verdict']} {r['checks']}")
+    r = gate.run(str(mkv), only=["G-FORMAT"])
+    expect("MKV container → G-FORMAT FAIL", r["checks"][0]["status"] == "FAIL", str(r["checks"][0]["findings"]))
+    r = gate.run(str(fx["good"]), only=["G-JOIN-LEVEL"])
+    jl = r["checks"][0]
+    expect("G-JOIN-LEVEL counts only cuts it measured", jl["status"] in ("PASS", "NOT_RUN")
+           and all(len(row) > 1 for row in (jl["measured"] or [])), str(jl["measured"])[:160])
 
 
     if not keep:

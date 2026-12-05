@@ -10,9 +10,22 @@ from __future__ import annotations
 import glob, json, os, re
 from functools import lru_cache
 
-from .paths import REPO, RELEASE_DATA, EXAMPLES, corpus_dir
+from .paths import REPO, RELEASE_DATA, EXAMPLES, DOCS, corpus_dir
 STAGES = ["script", "shoot", "pickups", "screen", "edit", "captions", "audio", "review", "publish"]
 PLATFORMS = ["tiktok", "reels", "shorts", "x"]
+_BRIEF_KEY = {"youtube-shorts": "shorts", "instagram-reels": "reels"}   # platforms.yaml key -> brief key
+
+
+def _brief_platforms(platform):
+    """Accept the same spellings as `vdi check` ('youtube-shorts', 'YouTube Shorts', 'shorts'), comma or space separated."""
+    from .knowledge import canonical_platform
+    key = lambda w: _BRIEF_KEY.get(canonical_platform(w), canonical_platform(w))
+    out = []
+    for part in re.split(r"\s*,\s*", (platform or "").strip()):
+        if not part: continue
+        k = key(part)
+        out += [k] if k in PLATFORMS or k == "all" else [key(w) for w in part.split()]
+    return list(dict.fromkeys(out))
 RULE_RE = re.compile(r"^- \*\*(VDI-(\d\d)-R\d\d)\*\* · (\w+) · stage: ([\w, ]+) — (.*)$")
 HEAD_RE = re.compile(r"^## (VDI-(\d\d)-[PE]\d\d) (.*)$")
 ANTI_RE = re.compile(r"^\| (VDI-(\d\d)-A\d\d) \| (.*?) \| (.*?) \| (.*?) \| (.*?) \|$")
@@ -60,9 +73,9 @@ class Corpus:
                 for s in json.load(open(sj))["sources"]: self.sources[s["id"]] = s
         extra = {"corpus/lessons/VDI-LESSONS-001_AX_series.md": os.path.join(root, "lessons", "VDI-LESSONS-001_AX_series.md"),
                  "corpus/lessons/VDI-LESSONS-002_AX_inbox_2026-11-23.md": os.path.join(root, "lessons", "VDI-LESSONS-002_AX_inbox_2026-11-23.md"),
-                 "AGENTS.md": str(REPO / "AGENTS.md"), "docs/release-gate.md": str(REPO / "docs" / "release-gate.md"),
-                 "docs/release-gate-proof-v4.md": str(REPO / "docs" / "release-gate-proof-v4.md"),
-                 "docs/quick-check.md": str(REPO / "docs" / "quick-check.md")}
+                 "AGENTS.md": str(REPO / "AGENTS.md"), "docs/release-gate.md": str(DOCS / "release-gate.md"),
+                 "docs/release-gate-proof-v4.md": str(DOCS / "release-gate-proof-v4.md"),
+                 "docs/quick-check.md": str(DOCS / "quick-check.md")}
         for rel, p in extra.items():
             if os.path.exists(p):
                 body = _strip_fm(_read(p)); self.files[rel] = body
@@ -162,10 +175,11 @@ class Corpus:
                     gate_checks=gate, exit_condition=EXIT, note="Rules are Seed status: derived from one series (AX) and cited sources; [UNVERIFIED] marks house rules.")
 
     def brief(self, video_type, platform, duration_s, has_talking_head, has_screen_demo):
-        plats = [p.strip().lower() for p in re.split(r"[,\s]+", platform or "") if p.strip()]
+        plats = _brief_platforms(platform)
         if "all" in plats or not plats: plats = list(PLATFORMS)
         bad = [p for p in plats if p not in PLATFORMS]
-        if bad: return dict(error=f"unknown platform(s) {bad}; use any of {PLATFORMS} or 'all'")
+        if bad: return dict(error=f"no brief notes for platform(s) {bad}. vdi_brief covers tiktok, reels (instagram-reels), "
+                                  f"shorts (youtube-shorts), x, or 'all'. `vdi check` also knows linkedin and youtube-long.")
         warnings = []
         th = self.gate_spec["thresholds"]
         if duration_s < th["container"]["min_duration_s"] or duration_s > th["container"]["max_duration_s"]:

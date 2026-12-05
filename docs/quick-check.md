@@ -16,13 +16,20 @@ gate exit 0 → independent review READY → owner approval (see `AGENTS.md`).
 
 ```bash
 pip install -e .                                  # + ffmpeg, tesseract on PATH
-vdi check final.mp4 --platform youtube-shorts            # exit 0 pass / 1 fail / 2 couldn't run
+vdi check final.mp4 --platform youtube-shorts            # exit 0 pass / 1 fail / 2 incomplete or couldn't run
 vdi check final.mp4 --platform instagram-reels --ads     # stricter ad safe zone
 vdi check final.mp4 --script s.md --transcript t.txt --accepted a.txt   # said vs scripted
 vdi selftest                          # proves every check on synthetic known-bad files (~90 s)
 vdi platform tiktok                   # platform spec with sources
 vdi log-lesson --what … --rule … --check … --source …
 ```
+
+**Verdicts.** `FAIL` (exit 1): at least one check failed. `INCOMPLETE` (exit 2): no check failed, but at least one
+could not run, for example the four OCR checks when tesseract is missing, or video checks on a file with no video
+stream. It is not a pass; `--allow-partial` makes it exit 0 while the verdict still reads INCOMPLETE. A check you ask for by name with `--only` and that does not run (no transcript, no speech, no cuts, no faces) also gives INCOMPLETE.
+`PASS-AUTOMATED` (exit 0): every check that could run passed. A check with nothing to measure, or one you did not
+ask for (`G-SCRIPT-DIFF` without `--transcript` and `--script`), shows `NOT_RUN` and is listed in the verdict line.
+An unknown id in `--only` is an error, not an empty pass.
 
 MCP (`vdi mcp`): `vdi_quick_gate`; `vdi_log_lesson` when `VDI_ENABLE_WRITE_TOOLS=1`.
 
@@ -37,7 +44,7 @@ MCP (`vdi mcp`): `vdi_quick_gate`; `vdi_log_lesson` when `VDI_ENABLE_WRITE_TOOLS
 | G-BLACK | near-black uniform full or half frames | > 1 frame (except the final second) | bad_black |
 | G-SHOT-MIN | frame-difference cuts; ≥ 3-frame motion runs = one transition | any shot < 12 frames | bad_flash (good contains an 8-frame animated slide and must pass) |
 | G-TAIL | last speech (full band or ≥ 3.5 kHz) → end | outside 0.58–0.85 s | bad_tail |
-| G-DIGITAL-ZERO | exact-zero sample runs | any ≥ 4 ms inside the programme | bad_zero |
+| G-DIGITAL-ZERO | runs where every sample is below −80 dBFS (digital silence as it survives an AAC encode) | any ≥ 4 ms inside the programme | bad_zero |
 | G-JOIN-LEVEL | speech level and room-tone floor ±1 s at each cut / `--joins` | speech step ≥ 2 dB or floor step ≥ 4 dB | bad_join |
 | G-TEXT-EDGE | OCR word boxes (2 fps, normal + inverted) | text within 16 px of left/right edge for ≥ 2 samples | bad_edge |
 | G-TEXT-SAFE | OCR word boxes vs keep-clear zone | text-like words in the zone for ≥ 2 samples | bad_safe |

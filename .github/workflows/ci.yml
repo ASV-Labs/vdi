@@ -2,7 +2,15 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   PYTHONUNBUFFERED: "1"
@@ -28,11 +36,11 @@ jobs:
           else
             brew install ffmpeg tesseract
           fi
-      - name: Install
-        run: pip install -e ".[mcp,dev]"
+      - name: Install (plus the release gate's light dependencies, so its unit tests run; Whisper is not installed)
+        run: pip install -e ".[mcp,dev]" scipy opencv-python-headless jsonschema
       - name: Corpus validator
         run: vdi validate
-      - name: Tests (CLI, packaging, release-gate pre-flight with mocked Whisper)
+      - name: Tests (CLI, fail-closed paths, manifest validation, release-gate pre-flight with mocked Whisper)
         run: python -m pytest -q tests/
       - name: MCP smoke test (engine + stdio handshake from cwd=/)
         run: python tests/mcp_smoke.py
@@ -40,5 +48,29 @@ jobs:
         run: python tests/evals/run_evals.py
       - name: Quick-check self-test (every check must fail its known-bad fixture)
         run: vdi selftest
+
+  wheel:
+    # A normal install (pip, pipx, uv tool) must work without a clone: build the wheel and use it from elsewhere.
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build the wheel
+        run: pip install build && python -m build --wheel --outdir dist .
+      - name: Install it in a clean environment, outside the clone
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install "$(ls dist/*.whl)[mcp]"
+          cp tests/mcp_smoke.py "$RUNNER_TEMP/"
+      - name: The rulebook and MCP server work from the wheel
+        working-directory: ${{ runner.temp }}
+        run: |
+          ./venv/bin/vdi validate
+          ./venv/bin/python mcp_smoke.py
+          ./venv/bin/python -c "from vdi.corpus import corpus; assert len(corpus().rules()) > 100"
+
 # The release gate's end-to-end run needs ~2 GB of Whisper models and real footage, so it is not run in CI.
 # Its packaging and pre-flight are tested above with faster-whisper mocked; see examples/v3/ for a real run.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vdi"
-version = "0.1.0"
+version = "0.1.1"
 description = "Video Design Intelligence: render gates, a sourced corpus and an MCP server for honest, finished short-form product videos. Code MIT; corpus/ CC BY 4.0."
 readme = "README.md"
 license = "MIT"
@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-release = ["faster-whisper>=1.0", "opencv-python-headless>=4.8", "scipy>=1.10"]
+release = ["faster-whisper>=1.0", "opencv-python-headless>=4.8", "scipy>=1.10", "jsonschema>=4.18"]
 mcp = ["mcp>=1.2", "pydantic>=2.6"]
 dev = ["pytest>=8"]
 all = ["vdi[release,mcp,dev]"]
@@ -39,7 +39,15 @@ vdi = "vdi.cli:main"
 Homepage = "https://github.com/ASV-Labs/vdi"
 
 [tool.setuptools]
-packages = ["vdi", "vdi.selftest"]
+# The rulebook (corpus/) and the reference docs ship inside the wheel as vdi/_corpus and vdi/_docs, so
+# `pip install`, pipx and `uv tool install` get a working `vdi mcp` without a clone.
+packages = ["vdi", "vdi.selftest", "vdi._corpus", "vdi._docs"]
+
+[tool.setuptools.package-dir]
+"vdi._corpus" = "corpus"
+"vdi._docs" = "docs"
 
 [tool.setuptools.package-data]
 vdi = ["data/*.yaml", "release_data/*.json", "selftest/fonts/*"]
+"vdi._corpus" = ["**/*.md", "**/*.json", "**/*.yaml", "LICENSE"]
+"vdi._docs" = ["*.md"]

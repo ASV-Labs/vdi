@@ -58,13 +58,14 @@ passed and a viewer would have seen.
 
 | | What it is | When you use it |
 |---|---|---|
-| **`vdi check`** | Quick gate. 15 checks on any rendered video, **no setup**: format, loudness and true peak, flash shots, black panels, the hold after the last word, digital-zero dropouts, level steps at joins, OCR for cropped / unsafe-zone / too-small text, emails and keys on screen, face colour across cuts, said-vs-scripted. | Every draft. Minutes on a laptop. |
-| **`vdi release`** | Release gate. Checks the render against a **manifest** you write before the edit: the script, proper nouns, and evidence beats ("this exact line must be readable on screen while this claim is spoken"). Two Whisper models must agree on every word; word endings are compared with the source takes. | Once, on the exact file you'll post. Lock 1 of 3. |
+| **`vdi check`** | Quick gate. 15 checks on any rendered video, **no manifest** (14 run out of the box; the said-vs-scripted check needs a transcript and script you supply): format, loudness and true peak, flash shots, black panels, the hold after the last word, digital-zero dropouts, level steps at joins, OCR for cropped / unsafe-zone / too-small text, emails and keys on screen, face colour across cuts, said-vs-scripted. | Every draft. Minutes on a laptop. |
+| **`vdi release`** | Release gate. Checks the render against a **manifest** you write before the edit: the script, proper nouns, and evidence beats ("this exact line must be readable on screen while this claim is spoken"). Two Whisper models transcribe the audio: any difference from the script that isn't on your accepted list fails, and words where the two models disagree are listed for you to check by ear. Word endings are compared with the source takes. It accepts one format today: **1080×1920, 30 fps, 15–60 s**. | Once, on the exact file you'll post. Lock 1 of 3. |
 | **`vdi mcp`** | MCP server so Claude, Cursor or any MCP client can plan a short, lint the script, pull the right checklist and run the quick gate. | While you plan, write and edit. |
 | **`corpus/`** | 13 topic packs, 118 rules with ids, checklists, real examples with timestamps. Every claim is labelled measured, cited or unverified. | When you want the *why* behind a check. |
 
-A check that couldn't run prints **`NOT_RUN`**, never `PASS`. Exit codes everywhere: **0** pass · **1** fail ·
-**2** couldn't run, so it drops straight into CI or a pre-publish script.
+A check that measured nothing prints **`NOT_RUN`**, never `PASS`. If a check *could not* run (tesseract missing, a
+stage skipped, no video stream) the verdict is **`INCOMPLETE`**, which is not a pass. Exit codes: **0** pass ·
+**1** fail · **2** incomplete or couldn't run, so it drops straight into CI or a pre-publish script.
 
 ## Quickstart
 
@@ -76,7 +77,9 @@ pip install -e ".[mcp]"
 brew install ffmpeg tesseract            # or: sudo apt-get install ffmpeg tesseract-ocr
 ```
 
-`vdi` checks for ffmpeg and tesseract before it runs and prints the install line if one is missing.
+Without a clone: `pip install "vdi[mcp] @ git+https://github.com/ASV-Labs/vdi"` (the rulebook ships inside the package).
+`vdi` stops if ffmpeg is missing. If tesseract is missing the four OCR checks can't run, so the verdict is
+`INCOMPLETE` (exit 2) until you install it or pass `--allow-partial`.
 
 **2 · Prove it works on your machine** (~90 s)
 
@@ -98,7 +101,7 @@ vdi check final.mp4 --json --out report.json      # machine-readable, for CI
 <br>
 
 ```bash
-pip install -e ".[release]"              # faster-whisper, opencv, scipy
+pip install -e ".[release]"              # faster-whisper, opencv, scipy, jsonschema
 vdi release final.mp4 --manifest final.manifest.json
 ```
 
@@ -172,12 +175,12 @@ A contributor tool that writes to the lessons inbox, `vdi_log_lesson`, is off un
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/proof-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/proof-light.png">
-  <img alt="Left: the release gate on five known-bad renders caught 33 of the 59 blockers a human reviewer listed, partly caught 14 and missed 12; 5 of the misses are a plastic-looking face, which no metric measures. Right: all 15 quick checks fail their own broken fixture and pass the clean one, in CI on Linux and macOS." src="docs/assets/proof-dark.png" width="100%">
+  <img alt="Left: the release gate on five known-bad renders caught 33 of the 59 blockers an independent review listed (24 of them came from an AI review), partly caught 14 and missed 12; 5 of the misses are a plastic-looking face, which no metric measures. Right: all 15 quick checks fail their own broken fixture and pass the clean one, in CI on Linux and macOS." src="docs/assets/proof-dark.png" width="100%">
 </picture>
 
 - **Release gate:** per-file receipts, manifests and what was missed, line by line → [docs/release-gate-proof-v4.md](docs/release-gate-proof-v4.md)
 - **Quick check:** all five known-bad v3 renders FAIL; each finding eye-checked against the frame → [docs/quick-check-v3.md](docs/quick-check-v3.md)
-- **In CI** on every push (Linux + macOS, Python 3.10 + 3.13): `vdi validate`, 9 CLI tests, a real stdio MCP handshake, 19 guidance evals and the full self-test.
+- **In CI** on every push (Linux + macOS, Python 3.10 + 3.13): `vdi validate`, unit tests (CLI, fail-closed paths, manifest validation), a real stdio MCP handshake, 19 keyword-based guidance checks, the full self-test, and a clean install of the built wheel. The release gate's own checks are **not** run in CI yet.
 
 ## The rulebook
 
@@ -201,8 +204,10 @@ from the real series, its sources, and a **Known gaps** section.
 | 13 | [Anti-patterns](corpus/13_Anti_Patterns/) | 13 | The named failures, how they show up, and which check catches them |
 
 **How to read a claim:** `[AX …]` was measured on the series, `[SRC …]` is cited with an access date,
-`[UNVERIFIED]` is a house rule nobody has proven yet. **101 of 118 rules (86%)** rest on a measurement or a
-source; the other 17 say so. `vdi validate` prints the counts. More: [corpus/README.md](corpus/README.md).
+`[UNVERIFIED]` is a house rule nobody has proven yet. Read the split plainly: of 118 rules, **107 cite only this
+project's own production records** from one five-video series (those records are not published), **10 cite an
+outside source**, and 17 carry an `[UNVERIFIED]` tag. `vdi validate` prints the label counts.
+More: [corpus/README.md](corpus/README.md).
 
 ## What it can't catch
 
@@ -212,7 +217,9 @@ or anything the manifest forgot to declare. That's why "final" takes three locks
 file, **an independent reviewer** (not the editor) says READY, and **the owner** says so. See [AGENTS.md](AGENTS.md).
 
 > [!IMPORTANT]
-> **Status, plainly.** v0.1.0, agent-written and **not yet reviewed by a human**. The evidence comes from one
+> **Status, plainly: experimental.** v0.1.1, agent-written and **not yet reviewed by a human**. A self-audit and an
+> independent model review found real defects; what is fixed and what is still open is in
+> [docs/audit-2026-12-04.md](docs/audit-2026-12-04.md). The evidence comes from one
 > series (one presenter, one room, one product), and none of those videos has posted yet, so no rule is backed
 > by watch-time data. We also don't have a human-verified *good* real render yet, so false alarms on finished
 > footage aren't measured. Two false-positive classes found on real footage are fixed and covered by the
@@ -225,14 +232,16 @@ file, **an independent reviewer** (not the editor) says READY, and **the owner**
 <summary><b>Does it need a GPU or an API key?</b></summary>
 
 <br>No. Everything runs locally on CPU: ffmpeg, tesseract OCR and, for the release gate, faster-whisper. Nothing
-is uploaded anywhere.
+is uploaded. The release gate downloads its speech models (about 2 GB) and a small face-detection model on first run.
 </details>
 
 <details>
 <summary><b>Will it work on my videos, not just yours?</b></summary>
 
 <br><code>vdi check</code> needs no manifest and works on any rendered file. The thresholds are tuned for
-vertical short-form (9:16, under ~3 min) and you pick the platform with <code>--platform</code>.
+vertical short-form at 1080 px wide and 30 fps, and you pick the platform with <code>--platform</code>. Known gaps
+today: a 60 fps file can fail the shortest-shot check wrongly, and text-size limits are not scaled for other widths.
+<code>vdi release</code> accepts only 1080×1920, 30 fps, 15–60 s.
 <code>youtube-long</code> covers 16:9, but most rules were measured on vertical shorts, so expect fewer of them to apply.
 </details>
 

@@ -7,8 +7,9 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parent
 REPO = PKG.parent
 RELEASE_DATA = PKG / "release_data"
+IN_CLONE = (REPO / "corpus" / "topics.json").is_file()      # running from a git clone (editable install)
 EXAMPLES = REPO / "examples"
-DOCS = REPO / "docs"
+DOCS = REPO / "docs" if IN_CLONE else PKG / "_docs"         # the wheel ships docs/*.md as vdi/_docs
 
 
 class CorpusNotFound(RuntimeError):
@@ -16,15 +17,24 @@ class CorpusNotFound(RuntimeError):
 
 
 def corpus_dir() -> Path:
-    """VDI_CORPUS_DIR first, then <repo>/corpus next to the package (editable install from a clone)."""
+    """VDI_CORPUS_DIR first, then <repo>/corpus (a clone), then the copy shipped inside the package (a wheel)."""
     env = os.environ.get("VDI_CORPUS_DIR")
-    cand = Path(env).expanduser().resolve() if env else REPO / "corpus"
-    if not (cand / "topics.json").is_file():
-        raise CorpusNotFound(
-            f"VDI corpus not found at {cand}. Install from a clone (git clone https://github.com/ASV-Labs/vdi && "
-            f"pip install -e './vdi[mcp]') or set VDI_CORPUS_DIR to the repo's corpus/ folder.")
-    return cand
+    cands = [Path(env).expanduser().resolve()] if env else [REPO / "corpus", PKG / "_corpus"]
+    for cand in cands:
+        if (cand / "topics.json").is_file():
+            return cand
+    raise CorpusNotFound(
+        f"VDI corpus not found (looked in {', '.join(str(c) for c in cands)}). Reinstall the package, or set "
+        f"VDI_CORPUS_DIR to a corpus/ folder from https://github.com/ASV-Labs/vdi.")
 
 
 def lessons_inbox() -> Path:
-    return corpus_dir() / "lessons" / "LESSONS-INBOX.md"
+    """Where `vdi log-lesson` writes. In a clone this is the corpus itself; an installed package is read-only for
+    this purpose, and MCP clients start servers from / or ~, so lessons go to the user's data folder
+    ($VDI_LESSONS_INBOX, else $XDG_DATA_HOME/vdi/lessons-inbox.md, else ~/.local/share/vdi/lessons-inbox.md)."""
+    if os.environ.get("VDI_LESSONS_INBOX"):
+        return Path(os.environ["VDI_LESSONS_INBOX"]).expanduser()
+    if IN_CLONE or os.environ.get("VDI_CORPUS_DIR"):
+        return corpus_dir() / "lessons" / "LESSONS-INBOX.md"
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "vdi" / "lessons-inbox.md"

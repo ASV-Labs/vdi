@@ -32,6 +32,7 @@ MIN_SHOT_FRAMES = 12                        # L1
 MAX_BLACK_FRAMES = 1                        # L1
 TAIL_MIN, TAIL_MAX = 0.58, 0.85             # (0.6–0.8 s ± one 20 ms analysis frame)
 ZERO_RUN_MS = 4.0                           # L1
+ZERO_DBFS = -80.0                           # "digital zero" as it survives a lossy encode: see _dropouts
 JOIN_SPEECH_DB = 2.0                        # L1
 JOIN_FLOOR_DB = 4.0                         # (room tone must not jump at a join)
 EDGE_MARGIN_PX = 16                         # L1
@@ -65,7 +66,7 @@ CHECKS = [
     Check("G-SHOT-MIN", "Shortest shot", "shot boundaries from frame differences", f"every shot ≥ {MIN_SHOT_FRAMES} frames", ["ffmpeg"], ["bad_flash", "bad_black"]),
     Check("G-TAIL", "End hold after last word", "last speech (full-band and ≥3.5 kHz envelope) → end of file",
           f"{TAIL_MIN:.2f}–{TAIL_MAX:.2f} s", ["ffmpeg"], ["bad_tail"]),
-    Check("G-DIGITAL-ZERO", "Room tone continuity", "runs of exact-zero samples inside the programme", f"no run ≥ {ZERO_RUN_MS} ms", ["ffmpeg"], ["bad_zero"]),
+    Check("G-DIGITAL-ZERO", "Room tone continuity", "runs of digital silence inside the programme (every sample below −80 dBFS)", f"no run ≥ {ZERO_RUN_MS} ms", ["ffmpeg"], ["bad_zero"]),
     Check("G-JOIN-LEVEL", "Level across joins", "speech level and room-tone floor 1 s either side of each cut / supplied join",
           f"speech step < {JOIN_SPEECH_DB} dB; floor step < {JOIN_FLOOR_DB} dB", ["ffmpeg"], ["bad_join"]),
     Check("G-TEXT-EDGE", "Text cropped at frame edge", "OCR word boxes vs left/right edge, persistent ≥ 2 samples",
@@ -162,9 +163,12 @@ def _frame_rgb(path: str, t: float) -> np.ndarray | None:
     return arr[: h * 540 * 3].reshape(h, 540, 3)
 
 
-def _res(cid, status, measured=None, threshold=None, findings=None, note=None):
+def _res(cid, status, measured=None, threshold=None, findings=None, note=None, blocking=False):
+    """One check result. `blocking` only matters for NOT_RUN: True means the check could not run for a reason
+    the user has to fix (a missing tool, an input it cannot read), so the run as a whole is INCOMPLETE, not a pass.
+    A NOT_RUN that is not blocking had nothing to measure or was not asked for."""
     return {"id": cid, "status": status, "measured": measured, "threshold": threshold,
-            "findings": findings or [], "note": note}
+            "findings": findings or [], "note": note, "blocking": bool(blocking) and status == "NOT_RUN"}
 
 
 # ── audio analysis ───────────────────────────────────────────────────────────
@@ -223,6 +227,40 @@ class _Speech:
     def window(self, t0: float, t1: float):
         a, b = max(int(t0 / self.HOP), 0), min(int(t1 / self.HOP), len(self.rms_db))
         return self.rms_db[a:b], self.mask[a:b]
+
+
+def _dropouts(x: np.ndarray, sr: int = 48000) -> tuple[list[tuple[float, float]], float | None]:
+    """Runs of digital silence inside the programme, as (start_s, length_ms), and the level of the quietest 4 ms.
+
+    A join that drops to digital zero in the edit does not stay at exact zero in the delivered file: the AAC
+    encoder smears it, and by how much depends on the encoder. With ffmpeg 6.1 a 12 ms gap keeps 5.6 ms of
+    exact zeros; on a CI runner with ffmpeg 9.1 the exact-zero test (|x| < 1e-7 for 4 ms) no longer found the
+    same gap. So a dropout is counted as every sample staying below ZERO_DBFS for ZERO_RUN_MS. Room tone in
+    the one real render measured here never gets quieter than -56 dBFS over 4 ms.
+
+    Only the programme is judged: from the first to the last sample above -60 dBFS. Silence before the first
+    sound and a fade to silence after the last one are not dropouts. A voice track gated to digital silence in
+    its pauses does fail: that is the pumping the rule exists to catch."""
+    edge = int(0.02 * sr)
+    a = np.abs(x)
+    loud = np.flatnonzero(a >= 10 ** (-60 / 20))
+    if not len(loud):
+        return [], None
+    lo, hi = max(int(loud[0]), edge), min(int(loud[-1]) + 1, len(x) - edge)
+    z = a < 10 ** (ZERO_DBFS / 20)
+    z[:lo] = False
+    z[hi:] = False
+    d = np.diff(np.concatenate([[0], z.view(np.int8), [0]]))
+    runs = [(float(s0 / sr), float((e0 - s0) / sr * 1000)) for s0, e0 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1))
+            if (e0 - s0) / sr * 1000 >= ZERO_RUN_MS]
+    hop, k = sr // 1000, int(ZERO_RUN_MS)
+    n = len(x) // hop
+    quietest = None
+    if n > k + 40:
+        pk = np.abs(x[: n * hop]).reshape(n, hop).max(axis=1)
+        win = np.max(np.stack([pk[i: n - k + 1 + i] for i in range(k)]), axis=0)[lo // hop: max(hi // hop - k, lo // hop + 1)]
+        quietest = round(float(20 * np.log10(win.min() + 1e-12)), 1) if len(win) else None
+    return runs, quietest
 
 
 def _power_mean_db(db: np.ndarray) -> float:
@@ -285,11 +323,38 @@ def _black_runs(gray: np.ndarray) -> list[tuple[int, int, str]]:
 
 
 # ── OCR ──────────────────────────────────────────────────────────────────────
+def _mask(kind: str, text: str) -> str:
+    """Reports, logs and MCP replies must not carry the personal data they found: keep the kind and the length."""
+    if kind == "plan wall":   # an error banner, not personal data: the wording is the finding
+        return text[:40]
+    return f"[redacted, {len(text)} chars]"
+
+
+def _clean(text: str, secrets: list[str]) -> str:
+    """Text quoted in a layout finding (edge, UI zone, size) can be the same email or key the PII sweep found.
+    Mask anything a PII pattern matches, and any word that is part of a match found in the same frame."""
+    for name, rx in PII_PATTERNS:
+        if name != "plan wall":
+            text = rx.sub(lambda m: _mask(name, m.group(0)), text)
+    for sec in secrets:
+        if sec == _CODE_CONTEXT:   # a sign-in code can sit on another OCR line from the word "code": mask bare digits
+            text = re.sub(r"(?<!\d)\d{4,8}(?!\d)", lambda m: f"[redacted, {len(m.group(0))} digits]", text)
+            continue
+        for tok in sec.split():
+            if len(tok) >= 3 and tok in text:
+                text = text.replace(tok, f"[redacted, {len(tok)} chars]")
+    return text
+
+
+_CODE_CONTEXT = "\x00code-context"   # marker in a frame's secrets list: the frame mentions a code / OTP / 2FA
+
+
 PII_PATTERNS = [
     ("email", re.compile(r"[A-Za-z0-9._%+•*-]+@[A-Za-z0-9-]{2,}\.(?:\s?[A-Za-z]{2,})?")),  # OCR often splits "x@y." + "com"
     ("masked email", re.compile(r"\w?[•*·●]{2,}\w*@\w+")),
     ("gmail-like", re.compile(r"@(gmail|outlook|hotmail|yahoo|icloud|proton)\b", re.I)),
-    ("api key", re.compile(r"\b(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[bpa]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})")),
+    ("api key", re.compile(r"\b(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_\w{10,}|AKIA[0-9A-Z]{16}|xox[bpar]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,})")),
+    ("secret assignment", re.compile(r"(api[_-]?key|secret|access[_-]?token|bearer)\s*[:=]\s*\S{8,}", re.I)),
     ("one-time code", re.compile(r"(code|otp|verification|2fa)\D{0,20}\b\d{4,8}\b", re.I)),
     ("plan wall", re.compile(r"PLAN[_ ]REQUIRED|RATE[_ ]LIMITED|upgrade to (pro|plus|premium)", re.I)),
 ]
@@ -378,7 +443,11 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             raise RuntimeError(f"{tool} not found on PATH")
+    unknown = sorted(set(only or []) - set(CHECK_IDS))
+    if unknown:
+        raise ValueError(f"unknown check id(s): {', '.join(unknown)}. Valid ids: {', '.join(CHECK_IDS)}")
     want = set(only or CHECK_IDS)
+    platform = knowledge.canonical_platform(platform)   # 'shorts' and 'YouTube Shorts' mean youtube-shorts
     spec = knowledge.platform_spec(platform)
     results: list[dict] = []
     info = probe(path)
@@ -409,12 +478,31 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
                 f.append({"t": None, "detail": f"audio codec {a.get('codec_name')}, expected aac"})
             if int(a.get("sample_rate", 0)) != 48000:
                 f.append({"t": None, "detail": f"audio {a.get('sample_rate')} Hz, expected 48000"})
-        if path.lower().endswith((".mp4", ".m4v", ".mov")) and _moov_first(path) is False:
-            f.append({"t": None, "detail": "moov atom after mdat (not faststart) — re-mux with -movflags +faststart"})
+            if a.get("codec_name") == "aac" and a.get("profile") != "LC":
+                f.append({"t": None, "detail": f"AAC profile {a.get('profile') or 'unreadable'}, expected LC"})
+            if a.get("channels") not in (1, 2):
+                f.append({"t": None, "detail": f"{a.get('channels')} audio channels, expected mono or stereo"})
+        container = info["format"].get("format_name", "")
+        # ffprobe reports the same format_name for .mp4, .mov and .3gp; the file's own brand tells them apart
+        brand = (info["format"].get("tags", {}).get("major_brand") or "").strip().lower()
+        if "mp4" not in container.split(","):
+            f.append({"t": None, "detail": f"container {container or 'unknown'}, expected MP4"})
+        elif brand == "qt" or brand.startswith("3g"):
+            f.append({"t": None, "detail": f"container brand '{brand}' (QuickTime/3GPP), expected MP4"})
+        else:
+            moov = _moov_first(path)
+            if moov is False:
+                f.append({"t": None, "detail": "moov atom after mdat (not faststart) — re-mux with -movflags +faststart"})
+            elif moov is None:
+                f.append({"t": None, "detail": "could not read the MP4 box layout, so faststart is unconfirmed"})
         measured = {"width": v and v["width"], "height": v and v["height"], "vcodec": v and v.get("codec_name"),
                     "pix_fmt": v and v.get("pix_fmt"), "fps": round(fps, 3), "acodec": a and a.get("codec_name"),
-                    "sample_rate": a and a.get("sample_rate"), "channels": a and a.get("channels")}
-        results.append(_res("G-FORMAT", "FAIL" if f else "PASS", measured, f"{exp_w}×{exp_h} h264 yuv420p aac 48k faststart", f))
+                    "sample_rate": a and a.get("sample_rate"), "channels": a and a.get("channels"),
+                    "aac_profile": a and a.get("profile"), "container": container, "brand": brand or None}
+        stereo_note = ("mono audio: the platform's upload spec asks for stereo; not failed, mono uploads are accepted"
+                       if a and a.get("channels") == 1 and "stereo" in str((spec.get("encoding") or {}).get("audio", "")) else None)
+        results.append(_res("G-FORMAT", "FAIL" if f else "PASS", measured,
+                            f"{exp_w}×{exp_h} h264 yuv420p aac-lc 48k mono/stereo mp4 faststart", f, note=stereo_note))
 
     # G-DURATION
     if "G-DURATION" in want:
@@ -450,19 +538,13 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
         x = _audio(path)
         sp = _Speech(x)
         if "G-DIGITAL-ZERO" in want:
-            sr = 48000
-            edge = int(0.02 * sr)
-            z = np.abs(x) < 1e-7
-            z[:edge] = False
-            z[-edge:] = False
-            f = []
-            d = np.diff(np.concatenate([[0], z.view(np.int8), [0]]))
-            starts, ends = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
-            for s0, e0 in zip(starts, ends):
-                ms = (e0 - s0) / sr * 1000
-                if ms >= ZERO_RUN_MS:
-                    f.append({"t": round(s0 / sr, 3), "detail": f"{ms:.1f} ms of digital zero"})
-            results.append(_res("G-DIGITAL-ZERO", "FAIL" if f else "PASS", len(f), f"no run ≥ {ZERO_RUN_MS} ms", f[:20]))
+            runs, quietest = _dropouts(x)
+            f = [{"t": round(t, 3), "detail": f"{ms:.1f} ms below {ZERO_DBFS:.0f} dBFS (digital silence)"} for t, ms in runs]
+            if not np.any(np.abs(x) >= 10 ** (-60 / 20)):
+                results.append(_res("G-DIGITAL-ZERO", "NOT_RUN", None, None, note="no sound above −60 dBFS in this file"))
+            else:
+                results.append(_res("G-DIGITAL-ZERO", "FAIL" if f else "PASS", {"runs": len(f), "quietest_4ms_dbfs": quietest},
+                                    f"no run ≥ {ZERO_RUN_MS} ms below {ZERO_DBFS:.0f} dBFS", f[:20]))
         if "G-TAIL" in want:
             end = sp.last_speech_end()
             if not sp.speech_present or end is None:
@@ -493,10 +575,13 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
                     row["floor_step_db"] = round(fstep, 2)
                     if abs(fstep) >= JOIN_FLOOR_DB:
                         f.append({"t": t, "detail": f"room-tone floor step {fstep:+.1f} dB across join"})
-                measured.append(row)
+                if len(row) > 1:  # a cut where neither speech nor room tone could be measured proves nothing
+                    measured.append(row)
             status = "FAIL" if f else ("PASS" if measured else "NOT_RUN")
+            note = None if measured else ("no cuts or joins found" if not pts else
+                                          f"{len(pts)} cut(s) found, none with enough speech or room tone on both sides to measure")
             results.append(_res("G-JOIN-LEVEL", status, measured, f"< {JOIN_SPEECH_DB} dB speech, < {JOIN_FLOOR_DB} dB floor", f,
-                                note=None if measured else "no joins with speech on both sides"))
+                                note=note))
 
     # video structure
     if "G-BLACK" in want and gray is not None:
@@ -523,7 +608,7 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     if ocr_ids and v:
         if not shutil.which("tesseract"):
             for cid in sorted(ocr_ids):
-                results.append(_res(cid, "NOT_RUN", note="tesseract not installed"))
+                results.append(_res(cid, "NOT_RUN", note="tesseract not installed", blocking=True))
         else:
             with tempfile.TemporaryDirectory() as tmp:
                 frames = _ocr_frames(path, ocr_fps, tmp)
@@ -533,21 +618,40 @@ def run(path: str, platform: str = "youtube-shorts", ads: bool = False, transcri
     if "G-SCRIPT-DIFF" in want:
         results.append(_script_diff(transcript, script, accepted))
 
+    # every requested check must leave a result: one that produced nothing (no video stream, say) is NOT_RUN
+    done = {r["id"] for r in results}
+    for cid in sorted(want - done):
+        results.append(_res(cid, "NOT_RUN", note="no video stream" if not v else "the check produced no result", blocking=True))
+
     order = {c: i for i, c in enumerate(CHECK_IDS)}
     results.sort(key=lambda r: order.get(r["id"], 99))
     failed = [r["id"] for r in results if r["status"] == "FAIL"]
     not_run = [r["id"] for r in results if r["status"] == "NOT_RUN"]
+    if only:   # a check you asked for by name and that did not run is not a pass, whatever the reason
+        for r in results:
+            r["blocking"] = r["status"] == "NOT_RUN"
+    elif not any(r["status"] != "NOT_RUN" for r in results):
+        for r in results:
+            r["blocking"] = True   # nothing at all was measured
+    blocked = [r["id"] for r in results if r["status"] == "NOT_RUN" and r["blocking"]]
     warned = [r["id"] for r in results if r["status"] == "WARN"]
     manual = [{"id": k, "rule": v} for k, v in OPEN_ITEMS]
-    verdict = "FAIL" if failed else "PASS-AUTOMATED"
+    # FAIL beats everything. A check that could not run is never a pass: the run is INCOMPLETE.
+    verdict = "FAIL" if failed else ("INCOMPLETE" if blocked else "PASS-AUTOMATED")
+    if failed:
+        meaning = "do not post."
+    elif blocked:
+        meaning = (f"not a pass. {len(blocked)} check(s) could not run: {', '.join(blocked)}. Fix the cause in each note "
+                   "and run again.")
+    else:
+        meaning = ("Quick-gate checks passed. NOT cleared to post: the release gate, independent review and owner "
+                   "sign-off below are still required."
+                   + (f" WARN checks to verify by eye: {', '.join(warned)}." if warned else "")
+                   + (f" Not run (nothing to measure or not requested): {', '.join(not_run)}." if not_run else ""))
     return {"file": str(Path(path).resolve()), "platform": platform, "ads": ads, "duration_s": round(duration, 3),
-            "fps": round(fps, 3), "verdict": verdict, "failed": failed, "not_run": not_run,
+            "fps": round(fps, 3), "verdict": verdict, "failed": failed, "not_run": not_run, "blocked": blocked,
             "warn_check_by_eye": warned, "checks": results,
-            "manual_still_required": manual,
-            "meaning": ("do not post." if failed else
-                        "Quick-gate checks passed. NOT cleared to post: the release gate, independent review and owner "
-                        "sign-off below are still required."
-                        + (f" WARN checks to verify by eye: {', '.join(warned)}." if warned else ""))}
+            "manual_still_required": manual, "meaning": meaning}
 
 
 def _face_match(path: str, cuts: list[int], fps: float, nframes: int) -> dict:
@@ -555,7 +659,7 @@ def _face_match(path: str, cuts: list[int], fps: float, nframes: int) -> dict:
         from skimage import color, data
         from skimage.feature import Cascade
     except ImportError:
-        return _res("G-FACE-MATCH", "NOT_RUN", note="scikit-image not installed")
+        return _res("G-FACE-MATCH", "NOT_RUN", note="scikit-image not installed", blocking=True)
     det = Cascade(data.lbp_frontal_face_cascade_filename())
 
     def face_lab(t):
@@ -614,6 +718,13 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
     for fr in frames:
         W, H = fr["w"], fr["h"]
         lines: dict = {}
+        text = " ".join(w["text"] for w in sorted(fr["words"], key=lambda w: (w["box"][1] // 20, w["box"][0])))
+        found = [(name, m.group(0)) for name, rx in PII_PATTERNS for m in rx.finditer(text)]
+        secrets = [m for name, m in found if name != "plan wall"]
+        if re.search(r"\b(code|otp|verification|2fa)\b", text, re.I):
+            secrets.append(_CODE_CONTEXT)
+        for name, m in found:
+            pii.append({"t": fr["t"], "detail": f"{name}: {_mask(name, m)}"})
         for w in fr["words"]:
             if w["conf"] < OCR_CONF:
                 continue  # low-confidence words feed the PII sweep only
@@ -621,7 +732,7 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
             lines.setdefault(w["line"], []).append(w)
             if x < EDGE_MARGIN_PX or x + bw > W - EDGE_MARGIN_PX:
                 side = "left" if x < EDGE_MARGIN_PX else "right"
-                edge_hits.append((fr["i"], f"{side}:{y // 40}", {"t": fr["t"], "text": w["text"], "box": w["box"]}))
+                edge_hits.append((fr["i"], f"{side}:{y // 40}", {"t": fr["t"], "text": _clean(w["text"], secrets), "box": w["box"]}))
             cx, cy = x + bw / 2, y + bh / 2
             # zone check only on text-like words: OCR finds 1–2 letter "words" in faces and textures
             if len(re.sub(r"[^A-Za-z0-9]", "", w["text"])) < 3 or w["conf"] < 70:
@@ -632,7 +743,7 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
             if x < zone["left"] * W: zones.append("left")
             if x + bw > (1 - zone["right"]) * W: zones.append("right")
             for zname in zones:
-                safe_hits.append((fr["i"], f"{zname}:{int(cy // 60)}:{int(cx // 120)}", {"t": fr["t"], "text": w["text"], "zone": zname, "box": w["box"]}))
+                safe_hits.append((fr["i"], f"{zname}:{int(cy // 60)}:{int(cx // 120)}", {"t": fr["t"], "text": _clean(w["text"], secrets), "zone": zname, "box": w["box"]}))
         for key, ws in lines.items():
             ws = [w for w in ws if len(re.sub(r"\W", "", w["text"])) >= 3]
             if len(ws) < 2:
@@ -640,11 +751,7 @@ def _ocr_checks(frames: list[dict], ids: set, platform: str, ads: bool, fps: flo
             tallest = max(w["box"][3] for w in ws)
             if tallest < MIN_CAP_PX:
                 y = min(w["box"][1] for w in ws)
-                size_hits.append((fr["i"], f"{y // 30}", {"t": fr["t"], "text": " ".join(w["text"] for w in ws)[:80], "height_px": tallest}))
-        text = " ".join(w["text"] for w in sorted(fr["words"], key=lambda w: (w["box"][1] // 20, w["box"][0])))
-        for name, rx in PII_PATTERNS:
-            for m in rx.finditer(text):
-                pii.append({"t": fr["t"], "detail": f"{name}: {m.group(0)[:60]}"})
+                size_hits.append((fr["i"], f"{y // 30}", {"t": fr["t"], "text": _clean(" ".join(w["text"] for w in ws), secrets)[:80], "height_px": tallest}))
     if "G-TEXT-EDGE" in ids:
         p = _persistent(edge_hits, 2)
         f = [{"t": h["t"], "detail": f"text at {h['key'].split(':')[0]} edge: {h['text']!r} box={h['box']} ({h['samples']} samples)"} for h in p]
@@ -674,6 +781,33 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9']+", text.lower().replace("’", "'"))
 
 
+def _covers(tokens: list[str], phrase: list[str], lo: int, hi: int) -> int | None:
+    """Where `phrase` sits in `tokens` if it covers the span [lo, hi), else None. An empty phrase only matches an
+    empty span (and sits at lo)."""
+    n = len(phrase)
+    if n == 0:
+        return lo if lo == hi else None
+    for i in range(max(0, lo - n), min(len(tokens) - n, hi) + 1):
+        if tokens[i:i + n] == phrase and i <= lo and i + n >= hi:
+            return i
+    return None
+
+
+def accepted_here(scripted: list[str], said: list[str], a0: int, a1: int, b0: int, b1: int,
+                  pairs: list[tuple[list[str], list[str]]], used: dict) -> bool:
+    """Is the difference scripted[a0:a1] → said[b0:b1] one the owner accepted, at this place?
+
+    `pairs` is [(said phrase, scripted phrase)] as word lists. An accepted deviation excuses one place: the first
+    place it matches. The same words changing somewhere else need their own entry. (`used` remembers the place.)"""
+    for k, (sp, cp) in enumerate(pairs):
+        i, j = _covers(said, sp, b0, b1), _covers(scripted, cp, a0, a1)
+        if i is None or j is None or (k in used and used[k] != (i, j)):
+            continue
+        used[k] = (i, j)
+        return True
+    return False
+
+
 def _script_diff(transcript: str | None, script: str | None, accepted: str | None) -> dict:
     if not transcript or not script:
         return _res("G-SCRIPT-DIFF", "NOT_RUN", note="needs --transcript (from two agreeing ASR models) and --script")
@@ -691,17 +825,15 @@ def _script_diff(transcript: str | None, script: str | None, accepted: str | Non
                 said_p, _, script_p = line.partition("=>")
                 pairs.append((" ".join(_words(said_p)), " ".join(_words(script_p))))
 
-    def within(part: str, whole: str) -> bool:
-        return f" {part} " in f" {whole} " if part else True
-
-    f, acc = [], []
+    f, acc, used = [], [], {}
+    pairs = [(sp.split(), cp.split()) for sp, cp in pairs]
     sm = difflib.SequenceMatcher(a=scripted, b=said, autojunk=False)
     for op, a0, a1, b0, b1 in sm.get_opcodes():
         if op == "equal":
             continue
         s_txt, w_txt = " ".join(scripted[a0:a1]), " ".join(said[b0:b1])
         item = {"t": None, "detail": f"{op}: scripted '{s_txt}' → said '{w_txt}'"}
-        ok = any(within(w_txt, sp) and within(s_txt, cp) and (w_txt or s_txt) for sp, cp in pairs)
+        ok = accepted_here(scripted, said, a0, a1, b0, b1, pairs, used)
         (acc if ok else f).append(item)
     return _res("G-SCRIPT-DIFF", "FAIL" if f else "PASS", {"deviations": len(f) + len(acc), "accepted": len(acc)},
                 "0 unaccepted deviations", f[:40], note=f"{len(acc)} owner-accepted deviation(s)" if acc else None)

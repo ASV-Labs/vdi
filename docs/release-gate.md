@@ -22,7 +22,8 @@ This gate reads nothing from an edit plan.
 vdi release <final.mp4> --manifest <manifest.json> [--out DIR] [--cache DIR]
 ```
 
-- Exit 0 = every check PASS (WARN allowed); 1 = at least one FAIL; 2 = could not run.
+- Exit 0 = PASS (no FAIL; WARN allowed; a NOT_RUN that had nothing to measure is listed, never counted as a pass); 1 = at least one FAIL; 2 = INCOMPLETE (a check could not run: a stage skipped with `--skip-asr` / `--skip-ocr`, a caption band with no readable caption, a face detector that failed to load) or the gate could not run at all (bad manifest, missing tool).
+- The manifest is validated against `vdi/release_data/manifest.schema.json` before anything is measured. Unknown keys are errors; keys starting with `_` are comments.
 - Writes `<id>.gate.json` and a one-page `<id>.gate.md` (default `./gate-results/`).
 - Install: `pip install -e ".[release]"` (faster-whisper, opencv, scipy) plus ffmpeg and tesseract 5 with English
   data. `vdi release` checks all of these first and prints the install line for anything missing.

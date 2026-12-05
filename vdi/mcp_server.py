@@ -50,7 +50,7 @@ class GetInput(BaseModel):
 class BriefInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     video_type: str = Field(..., min_length=2, description="e.g. 'product-demo', 'explainer', 'announcement', 'opinion'")
-    platform: str = Field("all", description="tiktok, reels, shorts, x (comma separated) or 'all'")
+    platform: str = Field("all", description="tiktok, reels (instagram-reels), shorts (youtube-shorts), x; comma separated, or 'all'. The long names `vdi check` uses work too.")
     duration_s: float = Field(..., gt=0, le=600, description="Planned length in seconds")
     has_talking_head: bool = Field(..., description="Is a person on camera?")
     has_screen_demo: bool = Field(..., description="Are real product screens / terminal runs shown?")
@@ -116,7 +116,8 @@ def _register_quick_gate():
         """Fast manifest-free pre-check of a rendered video on THIS machine: format, duration, loudness, true peak,
         black frames, shortest shot, end hold, digital-zero dropouts, join level steps, OCR text cropping / UI-zone /
         size, PII and plan walls, face colour across cuts. Needs ffmpeg; OCR checks need tesseract. Returns per-check
-        status with measured values. A PASS here is NOT release: the release gate (`vdi release` with a
+        status with measured values. Verdict is FAIL, INCOMPLETE (a check could not run: not a pass) or PASS-AUTOMATED.
+        A PASS here is NOT release: the release gate (`vdi release` with a
         manifest), independent review and owner sign-off are still required. platform: youtube-shorts | youtube-long |
         tiktok | instagram-reels | x | linkedin. only: comma-separated check ids (see docs/quick-check.md)."""
         from vdi import check
@@ -124,7 +125,9 @@ def _register_quick_gate():
         if not os.path.isfile(p):
             return _json({"error": f"file not found: {p}"})
         try:
-            return _json(check.run(p, platform=platform, ads=ads, only=only.split(",") if only else None))
+            import asyncio  # the gate takes minutes: keep it off the server's event loop
+            return _json(await asyncio.to_thread(check.run, p, platform=platform, ads=ads,
+                                                 only=only.split(",") if only else None))
         except Exception as e:  # missing ffmpeg/tesseract, unreadable file
             return _json({"error": str(e)})
 

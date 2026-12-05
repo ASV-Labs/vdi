@@ -25,8 +25,10 @@ from .preflight import require
 def _check(a) -> int:
     from . import check
     require(binaries=("ffmpeg", "ffprobe"))
-    if not shutil.which("tesseract"):
-        print("vdi check: tesseract not found — the 4 OCR checks will report NOT_RUN "
+    ocr_ids = {"G-TEXT-EDGE", "G-TEXT-SAFE", "G-TEXT-SIZE", "G-PII"}
+    if not shutil.which("tesseract") and (not getattr(a, "only", None) or ocr_ids & set(a.only.split(","))):
+        print("vdi check: tesseract not found — the 4 OCR checks (text edge, UI zone, text size, personal data) cannot "
+              "run, so the verdict will be INCOMPLETE (exit 2) unless you pass --allow-partial "
               "(brew install tesseract / apt-get install tesseract-ocr)", file=sys.stderr)
     if not Path(a.video).is_file():
         print(f"vdi check: video not found: {a.video}", file=sys.stderr)
@@ -41,7 +43,11 @@ def _check(a) -> int:
     if a.out:
         Path(a.out).write_text(json.dumps(rep, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     print(json.dumps(rep, indent=2, ensure_ascii=False, default=str) if a.json else check.format_report(rep))
-    return 1 if rep["verdict"] == "FAIL" else 0
+    if rep["verdict"] == "FAIL":
+        return 1
+    if rep["verdict"] == "INCOMPLETE":  # a check that could not run is not a pass
+        return 0 if a.allow_partial else 2
+    return 0
 
 
 def main(argv=None) -> int:
@@ -64,13 +70,16 @@ def main(argv=None) -> int:
 
     g = sub.add_parser("check", aliases=["quick-gate"], help="quick pre-check of a rendered video (no manifest)")
     g.add_argument("video")
-    g.add_argument("--platform", default="youtube-shorts", choices=plats)
+    g.add_argument("--platform", default="youtube-shorts", type=knowledge.canonical_platform, choices=plats)
     g.add_argument("--ads", action="store_true", help="use the platform's (stricter) ad safe zone")
     g.add_argument("--transcript", help="transcript text/JSON (from two agreeing ASR models)")
     g.add_argument("--script", help="script to compare the transcript with")
     g.add_argument("--accepted", help="owner-accepted deviations, one per line: said words => scripted words")
     g.add_argument("--joins", help="comma-separated audio join times (s), added to detected cuts")
     g.add_argument("--only", help="comma-separated check ids, e.g. G-LOUDNESS,G-TAIL")
+    g.add_argument("--allow-partial", action="store_true",
+                   help="exit 0 on an INCOMPLETE verdict (checks that could not run, e.g. tesseract missing). "
+                        "The verdict still reads INCOMPLETE.")
     g.add_argument("--max-duration", type=float, help="override the platform length ceiling (s)")
     g.add_argument("--ocr-fps", type=float, default=2.0)
     g.add_argument("--json", action="store_true")
@@ -83,7 +92,7 @@ def main(argv=None) -> int:
     v.add_argument("--fix", action="store_true", help="regenerate rule short forms from RULES.md first")
     sub.add_parser("mcp", help="run the MCP server on stdio")
     pl = sub.add_parser("platform", help="platform spec with sources")
-    pl.add_argument("platform", choices=plats)
+    pl.add_argument("platform", type=knowledge.canonical_platform, choices=plats)
     ll = sub.add_parser("log-lesson", help="append a lesson to corpus/lessons/LESSONS-INBOX.md")
     for k in ("what", "rule", "check", "source"):
         ll.add_argument(f"--{k}", required=True)
